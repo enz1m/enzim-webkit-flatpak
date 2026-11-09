@@ -1,0 +1,28 @@
+{
+  "app-id": "dev.enzim.WebKit.Example",
+  "runtime": "dev.enzim.WebKit.Platform",
+  "runtime-version": "26.08-1",
+  "sdk": "dev.enzim.WebKit.Sdk",
+  "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
+  "command": "my-app",
+  "finish-args": ["--share=network", "--socket=wayland", "--device=dri"],
+  "build-options": {
+    "append-path": "/usr/lib/sdk/rust-stable/bin",
+    "env": {"CARGO_HOME": "/run/build/my-app/cargo", "CARGO_BUILD_JOBS": "1"}
+  },
+  "modules": [
+    {
+      "name": "my-app",
+      "buildsystem": "simple",
+      "build-commands": [
+        "cargo build --offline --locked --release --bin my-app --message-format=json > cargo-messages.jsonl",
+        "python3 install-app.py --cargo-messages cargo-messages.jsonl --target my-app"
+      ],
+      "sources": [
+        {"type": "dir", "path": "my-app"},
+        {"type": "file", "path": "../tools/install-app.py"},
+        "cargo-sources.json"
+      ]
+    }
+  ]
+}

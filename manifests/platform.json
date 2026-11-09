@@ -1,0 +1,11 @@
+{
+  "platform": "dev.enzim.WebKit.Platform",
+  "sdk": "dev.enzim.WebKit.Sdk",
+  "branch": "26.08-1",
+  "abi": 1,
+  "architecture": "x86_64",
+  "base-platform": "org.freedesktop.Platform//26.08",
+  "base-sdk": "org.freedesktop.Sdk//26.08",
+  "prefix": "/usr/local",
+  "cpu": "x86-64-v3"
+}

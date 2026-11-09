@@ -1,0 +1,181 @@
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'tools' / filename)
+    result = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(result)
+    return result
+
+
+runtime = module('runtime', 'runtime.py')
+installer = module('installer', 'install-app.py')
+
+
+class PackagingTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def test_documented_runtime_refs_match_producer(self):
+        config = json.loads((ROOT / 'manifests/platform.json').read_text())
+        self.assertEqual(config['platform'], runtime.PLATFORM)
+        self.assertEqual(config['sdk'], runtime.SDK)
+        self.assertEqual(config['branch'], runtime.BRANCH)
+        self.assertEqual(config['abi'], 1)
+        self.assertEqual(config['prefix'], runtime.RUNTIME_PREFIX)
+
+    def payload(self):
+        manifest = {'schema': 1, 'abi': 1, 'branch': runtime.BRANCH, 'metadata': {}}
+        for kind in ['platform', 'sdk']:
+            component = self.root / kind
+            (component / 'usr/lib').mkdir(parents=True)
+            (component / 'usr/lib/engine').write_bytes(b'engine')
+            (component / 'metadata').write_text(kind)
+            manifest['metadata'][kind] = runtime.digest(component / 'metadata')
+            manifest[kind + '_files'] = runtime.inventory(component / 'usr')
+        (self.root / 'runtime-manifest.json').write_text(json.dumps(manifest))
+        return manifest
+
+    def test_verified_payload(self):
+        expected = self.payload()
+        self.assertEqual(runtime.verify_payload(self.root), expected)
+
+    def test_payload_rejects_modified_added_deleted_and_mode_changed_files(self):
+        self.payload()
+        engine = self.root / 'platform/usr/lib/engine'
+        for mutation in ['modified', 'added', 'deleted', 'mode']:
+            with self.subTest(mutation=mutation):
+                original = engine.read_bytes()
+                mode = engine.stat().st_mode
+                extra = engine.with_name('extra')
+                if mutation == 'modified': engine.write_bytes(b'tampered')
+                if mutation == 'added': extra.write_bytes(b'extra')
+                if mutation == 'deleted': engine.unlink()
+                if mutation == 'mode': engine.chmod(0o755)
+                with self.assertRaises(ValueError): runtime.verify_payload(self.root)
+                engine.write_bytes(original)
+                engine.chmod(mode)
+                extra.unlink(missing_ok=True)
+
+    def test_payload_rejects_metadata_and_abi_changes(self):
+        manifest = self.payload()
+        (self.root / 'sdk/metadata').write_text('different runtime')
+        with self.assertRaisesRegex(ValueError, 'metadata'): runtime.verify_payload(self.root)
+        (self.root / 'sdk/metadata').write_text('sdk')
+        manifest['abi'] = 999
+        (self.root / 'runtime-manifest.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'incompatible'): runtime.verify_payload(self.root)
+
+    def test_local_component_symlinks_must_stay_inside_package(self):
+        (self.root / 'escape').symlink_to('/etc/passwd')
+        with self.assertRaisesRegex(ValueError, 'escapes'): runtime.inventory(self.root)
+
+    def test_publication_requires_signing_and_https_corresponding_source(self):
+        source = {'source_repository': 'https://example.org/project.git', 'source_commit': 'a' * 40}
+        runtime.validate_publication(source, 'KEY')
+        for changes, key in [({}, None), ({'source_commit': None}, 'KEY'),
+                             ({'source_commit': 'main'}, 'KEY'),
+                             ({'source_repository': 'http://example.org/repo'}, 'KEY'),
+                             ({'source_repository': 'https://user:secret@example.org/repo'}, 'KEY')]:
+            with self.subTest(changes=changes, key=key):
+                with self.assertRaises(ValueError): runtime.validate_publication(source | changes, key)
+
+    def cargo_messages(self):
+        binary = self.root / 'executable'
+        binary.write_bytes(b'app'); binary.chmod(0o755)
+        guard = self.root / installer.GUARD
+        guard.write_bytes(b'guard')
+        return '\n'.join(json.dumps(item) for item in [
+            {'reason': 'compiler-artifact', 'target': {'name': 'demo'}, 'executable': str(binary)},
+            {'reason': 'build-script-executed', 'package_id': 'path+file:///project/crates/enzui-webkit#0.1.0',
+             'env': [['ENZUI_WPE_EXTENSION_DIR', str(self.root)]]},
+            {'reason': 'build-finished', 'success': True}])
+
+    def test_installer_uses_exact_cargo_artifacts(self):
+        messages = self.cargo_messages()
+        prefix = self.root / 'app'
+        installer.install(messages, 'demo', prefix)
+        self.assertEqual((prefix / 'lib/wpe-extensions' / installer.GUARD).read_bytes(), b'guard')
+        self.assertIn('/usr/local/bin/enzim-webkit-run --abi=1', (prefix / 'bin/demo').read_text())
+        self.assertEqual((prefix / 'libexec/demo').read_bytes(), b'app')
+        self.assertFalse((prefix / 'lib/libWPEWebKit-2.0.so.1').exists())
+
+    def test_installer_refuses_missing_or_ambiguous_artifacts(self):
+        messages = self.cargo_messages()
+        with self.assertRaises(ValueError): installer.artifacts(messages, 'wrong-target')
+        other = {'reason': 'build-script-executed', 'package_id': 'git+https://example.org/repo#enzui-webkit@0.1.0',
+                 'env': [['ENZUI_WPE_EXTENSION_DIR', '/different-build']]}
+        with self.assertRaises(ValueError): installer.artifacts(messages + '\n' + json.dumps(other), 'demo')
+        with self.assertRaisesRegex(ValueError, 'failed'):
+            installer.artifacts(messages + '\n' + json.dumps({'reason': 'build-finished', 'success': False}), 'demo')
+        with self.assertRaisesRegex(ValueError, 'completed'):
+            installer.artifacts('\n'.join(messages.splitlines()[:-1]), 'demo')
+        (self.root / installer.GUARD).unlink()
+        with self.assertRaises(ValueError): installer.artifacts(messages, 'demo')
+        with self.assertRaises(ValueError): installer.install('', '../escape', self.root)
+
+    def test_native_pin_and_unverified_files_are_rejected(self):
+        names = ['lib/libWPEWebKit-2.0.so.1', 'lib/libWPEInjectedBundle.so',
+                 'libexec/WPEWebProcess', 'libexec/WPENetworkProcess', 'libexec/WPEGPUProcess']
+        files = {}
+        for name in names:
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b'native')
+            files[name] = {'sha256': runtime.digest(path)}
+        (self.root / 'source-runtime.json').write_text(json.dumps({'source': {'source_commit': 'a'*40}, 'files': files}))
+        pin = self.root / 'pin.json'
+        pin.write_text(json.dumps({'source_commit': 'a'*40}))
+        runtime.verify_native(self.root, pin)
+        (self.root / 'lib/unverified.so').write_bytes(b'extra')
+        with self.assertRaisesRegex(ValueError, 'unverified'): runtime.verify_native(self.root, pin)
+        (self.root / 'lib/unverified.so').unlink()
+        pin.write_text(json.dumps({'source_commit': 'b'*40}))
+        with self.assertRaisesRegex(ValueError, 'source'): runtime.verify_native(self.root, pin)
+
+
+class LauncherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temporary = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.temporary.name)
+        (cls.root / 'bin').mkdir()
+        (cls.root / 'share/enzim-webkit').mkdir(parents=True)
+        flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'glib-2.0'], text=True).split()
+        cls.binary = cls.root / 'bin/enzim-webkit-run'
+        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', str(ROOT / 'src/enzim-webkit-run.c'), '-o', str(cls.binary), *flags], check=True)
+
+    @classmethod
+    def tearDownClass(cls): cls.temporary.cleanup()
+
+    def run_launcher(self, cpu='x86-64', abi='1'):
+        (self.root / 'share/enzim-webkit/runtime.ini').write_text('[Runtime]\nAbi=1\nVersion=test\nCpu=' + cpu + '\n')
+        return subprocess.run([self.binary, '--abi=' + abi, '--', '/usr/bin/true'], capture_output=True, text=True)
+
+    def test_incompatible_abi_fails_before_application_launch(self):
+        result = self.run_launcher(abi='999')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ABI', result.stderr)
+
+    def test_unknown_cpu_fails_before_application_launch(self):
+        result = self.run_launcher(cpu='unsupported')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('CPU', result.stderr)
+
+    def test_non_flatpak_launch_is_refused(self):
+        if Path('/.flatpak-info').exists(): self.skipTest('requires host execution')
+        result = self.run_launcher()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires a Flatpak', result.stderr)
+
+
+if __name__ == '__main__': unittest.main()
