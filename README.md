@@ -78,14 +78,15 @@ your application. Desktop apps also supply their own desktop file, icon and
 AppStream metadata. Network permission is required for web access; add Wayland
 and DRI for a GUI. Do not grant `--filesystem=host` or disable sandboxing.
 
-The SDK API changes are supplied on the companion `enzui-webkit` branch
-`flatpak-runtime`; they must be released before consumers use this template.
+Use a release of the companion `enzui-webkit` integration that includes
+`configure_flatpak_application`. Its runtime/engine.json pins the same engine.
 
 ## Runtime publishers
 
 See [publishing.md](docs/publishing.md) for preparing, verifying, testing and signing
 images. The producer consumes an already optimized native package and build-tree
-headers. It does not run PGO training or rebuild WebKit. This separates the expensive
+headers. [Native build recipes](docs/native-build.md) prepare those inputs from
+the maintained WebKit fork and pinned dependencies. It does not run PGO training or rebuild WebKit. This separates the expensive
 engine release pipeline from each application build.
 
 The native engine is installed at `/usr/local` in the Platform. Its Release helper

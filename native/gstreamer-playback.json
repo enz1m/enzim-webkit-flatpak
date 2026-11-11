@@ -1,0 +1,7 @@
+{
+  "version": "1.28.5",
+  "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.5.tar.xz",
+  "archive_sha256": "776f19228f91fd25bbf54d9850597e158507f594872a52b9b6814e2429b43eaa",
+  "patch_file": "patches/gstreamer-retained-request-pads.patch",
+  "patch_sha256": "b12bc47308a23589ea76930c28a73a4a1048f74eb1148bcfb589dc025c156f57"
+}

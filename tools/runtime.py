@@ -43,7 +43,7 @@ def copy_directory(source, destination):
 def verify_native(directory, pin_path):
     manifest = json.loads((directory / 'source-runtime.json').read_text())
     pin = json.loads(pin_path.read_text())
-    if manifest['source']['source_commit'] != pin['source_commit']:
+    if manifest['source']['source_commit'] not in [pin['source_commit'], *pin.get('compatible_build_commits', [])]:
         raise ValueError('native package source does not match the requested pin')
     required = {'lib/libWPEWebKit-2.0.so.1', 'lib/libWPEInjectedBundle.so'}
     required.update('libexec/' + p for p in ('WPEWebProcess', 'WPENetworkProcess', 'WPEGPUProcess'))

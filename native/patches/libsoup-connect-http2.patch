@@ -1,0 +1,100 @@
+diff --git a/libsoup/soup-connection.c b/libsoup/soup-connection.c
+index e164421..609e3b1 100644
+--- a/libsoup/soup-connection.c
++++ b/libsoup/soup-connection.c
+@@ -605,6 +605,7 @@ is_not_using_http_proxy (SoupConnection *conn)
+ static GTlsClientConnection *
+ new_tls_connection (SoupConnection    *conn,
+                     GSocketConnection *connection,
++                    gboolean           tunneled,
+                     GError           **error)
+ {
+         SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
+@@ -624,7 +625,7 @@ new_tls_connection (SoupConnection    *conn,
+                 g_ptr_array_add (advertised_protocols, "h2");
+                 break;
+         default:
+-                if (is_not_using_http_proxy (conn))
++                if (tunneled || is_not_using_http_proxy (conn))
+                         g_ptr_array_add (advertised_protocols, "h2");
+                 g_ptr_array_add (advertised_protocols, "http/1.1");
+                 g_ptr_array_add (advertised_protocols, "http/1.0");
+@@ -699,7 +700,7 @@ soup_connection_connected (SoupConnection    *conn,
+         if (priv->ssl && !priv->proxy_uri) {
+                 GTlsClientConnection *tls_connection;
+ 
+-                tls_connection = new_tls_connection (conn, connection, error);
++                tls_connection = new_tls_connection (conn, connection, FALSE, error);
+                 if (!tls_connection)
+                         return FALSE;
+ 
+@@ -713,12 +714,10 @@ soup_connection_connected (SoupConnection    *conn,
+ }
+ 
+ static void
+-soup_connection_complete (SoupConnection *conn)
++soup_connection_update_http_version (SoupConnection *conn)
+ {
+         SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
+ 
+-        g_clear_object (&priv->cancellable);
+-
+         if (G_IS_TLS_CONNECTION (priv->connection)) {
+                 const char *protocol = g_tls_connection_get_negotiated_protocol (G_TLS_CONNECTION (priv->connection));
+                 if (g_strcmp0 (protocol, "h2") == 0)
+@@ -728,6 +727,15 @@ soup_connection_complete (SoupConnection *conn)
+                 else if (g_strcmp0 (protocol, "http/1.1") == 0)
+                         priv->http_version = SOUP_HTTP_1_1;
+         }
++}
++
++static void
++soup_connection_complete (SoupConnection *conn)
++{
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++
++        g_clear_object (&priv->cancellable);
++        soup_connection_update_http_version (conn);
+ 
+         if (!priv->ssl || !priv->proxy_uri) {
+                 soup_connection_event (conn,
+@@ -919,8 +927,8 @@ tunnel_handshake_ready_cb (GTlsConnection *tls_connection,
+                 soup_connection_event (conn, G_SOCKET_CLIENT_TLS_HANDSHAKED, NULL);
+                 soup_connection_event (conn, G_SOCKET_CLIENT_COMPLETE, NULL);
+ 
+-                g_assert (!priv->io_data);
+-                priv->io_data = soup_client_message_io_http1_new (conn);
++                soup_connection_update_http_version (conn);
++                soup_connection_create_io_data (conn);
+ 
+                 g_task_return_boolean (task, TRUE);
+         } else {
+@@ -952,7 +960,7 @@ soup_connection_tunnel_handshake_async (SoupConnection     *conn,
+         g_task_set_source_tag (task, soup_connection_tunnel_handshake_async);
+         g_task_set_priority (task, io_priority);
+ 
+-        tls_connection = new_tls_connection (conn, G_SOCKET_CONNECTION (priv->connection), &error);
++        tls_connection = new_tls_connection (conn, G_SOCKET_CONNECTION (priv->connection), TRUE, &error);
+         if (!tls_connection) {
+ 		g_clear_object (&priv->cancellable);
+                 g_task_return_error (task, error);
+@@ -993,7 +1001,7 @@ soup_connection_tunnel_handshake (SoupConnection *conn,
+         g_return_val_if_fail (G_IS_SOCKET_CONNECTION (priv->connection), FALSE);
+         g_return_val_if_fail (priv->cancellable == NULL, FALSE);
+ 
+-        tls_connection = new_tls_connection (conn, G_SOCKET_CONNECTION (priv->connection), error);
++        tls_connection = new_tls_connection (conn, G_SOCKET_CONNECTION (priv->connection), TRUE, error);
+         if (!tls_connection)
+                 return FALSE;
+ 
+@@ -1011,8 +1019,8 @@ soup_connection_tunnel_handshake (SoupConnection *conn,
+         soup_connection_event (conn, G_SOCKET_CLIENT_TLS_HANDSHAKED, NULL);
+         soup_connection_event (conn, G_SOCKET_CLIENT_COMPLETE, NULL);
+ 
+-        g_assert (!priv->io_data);
+-        priv->io_data = soup_client_message_io_http1_new (conn);
++        soup_connection_update_http_version (conn);
++        soup_connection_create_io_data (conn);
+ 
+         return TRUE;
+ }

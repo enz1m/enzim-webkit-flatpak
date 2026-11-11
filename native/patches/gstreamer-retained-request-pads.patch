@@ -1,0 +1,13 @@
+--- a/gst/playback/gststreamsynchronizer.c
++++ b/gst/playback/gststreamsynchronizer.c
+@@ -1301,7 +1301,9 @@
+       GST_DEBUG_OBJECT (self, "State change READY->NULL");
+ 
+       GST_STREAM_SYNCHRONIZER_LOCK (self);
+-      self->current_stream_number = 0;
++      /* Requested pads survive state changes until explicitly released. */
++      if (!self->streams)
++        self->current_stream_number = 0;
+       GST_STREAM_SYNCHRONIZER_UNLOCK (self);
+       break;
+     }

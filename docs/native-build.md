@@ -1,0 +1,75 @@
+# Native engine inputs
+
+WebKit changes are committed directly in the `enzim-webkit` fork. This project
+contains dependency recipes and release packaging, not a second copy of WebKit
+patches, Git bundles or upstream source archives.
+
+`native/wpe-source.json` pins the fork commit and runtime ABI. It matches
+`runtime/engine.json` in the Rust integration. The compatible-build list identifies
+the previously qualified optimized build with source trees identical to the fork
+apart from repository documentation. Fresh builds should use the fork commit.
+
+## WebKit checkout and build
+
+Clone `https://github.com/enz1m/enzim-webkit.git` and check out the exact
+`source_commit` in `native/wpe-source.json`, rather than an unpinned branch tip.
+Until GitHub publication, the maintainer's Gitea preview supplies the same commit.
+Use WebKit's upstream WPE build instructions and its native development dependencies.
+
+The runtime packer checks the clean source identity, built-in bubblewrap support,
+compiled helper paths, inspector resources and relocatable library search paths.
+It requires `LIBEXEC_INSTALL_DIR=/usr/local/libexec/wpe-webkit-2.0`,
+`CMAKE_BUILD_WITH_INSTALL_RPATH=ON` and `CMAKE_INSTALL_RPATH=$ORIGIN`. Keep shell
+quoting around the literal `$ORIGIN`. Configure WPE with its headless backend,
+Skia/GStreamer support and the features required by the integration. Select CPU,
+LTO and PGO settings in the qualified engine build pipeline. PGO training is an
+engine-maintainer job; apps consume its resulting libraries.
+
+## Private dependencies
+
+- `native/libsoup.json` pins libsoup 3.8.0 and the CONNECT hardening patch.
+  `tools/soup_runtime.py` downloads, verifies and builds this dependency in a
+  chosen workspace. It retains source, patch, license and build provenance.
+- `native/flite.json` identifies unmodified Flite 2.2 and its source/license.
+  Supply its built libraries when collecting native runtime dependencies.
+- `native/gstreamer-playback.json` identifies GStreamer 1.28.5 and the retained
+  request-pad patch. Download the archive from its `archive_url` outside Git and
+  supply it explicitly:
+
+```sh
+python3 tools/build_playback_plugin.py --archive /path/to/gst-plugins-base-1.28.5.tar.xz \
+  --workspace artifacts/playback-build --output artifacts/playback/libgstplayback.so
+```
+
+The builder verifies the archive and patch hashes, uses one Ninja job, strips
+build search paths and writes a matching receipt. It requires Meson and the
+GStreamer build dependencies. It does not install into system directories.
+The matching regression fixture is
+`tests/native/fixtures/gstreamer-retained-request-pads.c`.
+
+## Collect a runtime
+
+After building the pinned WebKit checkout and private dependencies:
+
+```sh
+python3 tools/source_runtime.py --directory artifacts/native-runtime prepare \
+  --checkout /path/to/enzim-webkit --build /path/to/webkit-build \
+  --dependency-directory /path/to/private-libraries \
+  --gstreamer-playback-plugin artifacts/playback/libgstplayback.so
+```
+
+Pass each required private library directory explicitly. The packer copies
+WebKit license texts from the actual source checkout and dependency notices and
+patches from this project. It records the actual checkout commit, compiler flags,
+resources, library aliases and file hashes in `source-runtime.json`.
+
+This directory is the input to `tools/runtime.py prepare`, which constructs the
+shared Flatpak Platform and development SDK. See [publishing](publishing.md).
+Signed binary releases must make their corresponding engine/dependency source
+and notices available; deleting duplicate WebKit patches from the Rust repo does
+not remove those release requirements.
+
+The retained native fixtures cover readiness, Fontconfig enumeration, text
+measurement caching and GStreamer pad lifetime. They are native-maintainer checks,
+not Cargo application tests. Optional experimental engine candidates and local
+benchmark captures are not release inputs.

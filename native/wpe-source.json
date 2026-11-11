@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "abi": 1,
+  "version": "2.55.0",
+  "repository": "https://github.com/enz1m/enzim-webkit.git",
+  "branch": "enzim",
+  "source_commit": "0cf73e45dfdf0b3345322828df2ca419ad66c562",
+  "compatible_build_commits": [
+    "8a7f5b63514e193eefa0cc30a7784beb875c8cf6"
+  ],
+  "upstream_commit": "b74592135f6378beaeec14c85c8fa2937a30473b",
+  "upstream_revision": "324516@main",
+  "gstreamer_playback": {
+    "version": "1.28.5",
+    "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.5.tar.xz",
+    "archive_sha256": "776f19228f91fd25bbf54d9850597e158507f594872a52b9b6814e2429b43eaa",
+    "patch_file": "patches/gstreamer-retained-request-pads.patch",
+    "patch_sha256": "b12bc47308a23589ea76930c28a73a4a1048f74eb1148bcfb589dc025c156f57"
+  },
+  "inspector_resources": true
+}

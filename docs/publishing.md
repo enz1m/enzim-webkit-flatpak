@@ -5,8 +5,10 @@
 Use a qualified optimized native package containing `source-runtime.json`, its
 matching source-pin JSON, and the matching WebKit build tree's Development headers.
 Native file hashes, aliases and the requested source commit are verified before
-packaging. Use the canonical `native/wpe-source.json` from the Rust integration
-repository; browsers and SDK consumers share this engine selection.
+packaging. Use this project's `native/wpe-source.json`, aligned with the Rust
+integration's small `runtime/engine.json`. Browsers and SDK consumers share the
+same fork commit and ABI. Compatible original optimized builds are explicitly
+listed in the pin; older engine variants are not implicitly accepted.
 
 The current producer runs on x86_64 Linux with installed Freedesktop Platform/SDK
 26.08, Flatpak, OSTree, CMake, Python 3.11+, a C compiler, pacman, matching libwpe

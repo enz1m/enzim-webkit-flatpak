@@ -1,0 +1,2 @@
+# Dependency patch and notice hashes depend on preserving upstream bytes.
+native/patches/* -text -whitespace

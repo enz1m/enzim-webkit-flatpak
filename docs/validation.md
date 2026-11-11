@@ -67,3 +67,27 @@ URL, release signing identity and the public corresponding-source references.
 No production remote was modified. Raw captures, keys, repositories, build trees
 and binary payloads are excluded from Git. The integration tool writes a complete
 machine-readable result into its work directory.
+
+## Source publication cleanup, 11 November 2026
+
+The Rust integration now contains only the compact `runtime/engine.json` engine
+identity. WebKit patches and Git bundles have been removed; the source fork has
+the selected changes as commits. Dependency recipes, two selected dependency
+patches, notices and native maintainer fixtures are in this packaging project.
+The complete engine source trees were checked identical to the qualified PGO
+build, with only fork documentation differing.
+
+After the migration, the runtime consumer passed nine Python regression tests;
+packaging tests passed; engine library tests passed both with WPE (122 tests)
+and without it (85 tests). Strict engine Clippy passes with all targets in both
+configurations. The earlier mock dead-code diagnostics are resolved by gating
+the native-only deadline module on its actual feature. The Rust workspace also
+passes its mock all-targets check and formatting.
+
+Native package collection was exercised using frozen artifacts and compiler
+settings from the already verified optimized package. The new package contains
+only dependency patches, points source users to the maintained fork, verifies
+and launches through the cleaned Rust consumer, and is accepted by the Flatpak
+producer. Its main engine SHA-256 is unchanged. This is packaging qualification;
+it does not claim a new WebKit compilation or fresh PGO training. The live build
+tree was not modified.
