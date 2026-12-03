@@ -13,7 +13,6 @@ apart from repository documentation. Fresh builds should use the fork commit.
 
 Clone `https://github.com/enz1m/enzim-webkit.git` and check out the exact
 `source_commit` in `native/wpe-source.json`, rather than an unpinned branch tip.
-Until GitHub publication, the maintainer's Gitea preview supplies the same commit.
 Use WebKit's upstream WPE build instructions and its native development dependencies.
 
 The runtime packer checks the clean source identity, built-in bubblewrap support,
