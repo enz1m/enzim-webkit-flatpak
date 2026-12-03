@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <errno.h>
 #include <glib.h>
 #include <limits.h>
 #include <signal.h>
@@ -45,7 +46,7 @@ static void check_cpu(const char *cpu)
     fail("this engine requires a CPU instruction set unavailable on this system");
 }
 
-static void check_renderer_launcher(void)
+static void check_renderer_launcher(pid_t application)
 {
     char *arguments[] = {"flatpak-spawn", "--sandbox", "--no-network", "--directory=/",
         "--sandbox-expose-path-ro-try=/nonexistent-enzim-webkit-probe", "/usr/bin/true", NULL};
@@ -56,7 +57,7 @@ static void check_renderer_launcher(void)
         fail(error ? error->message : "cannot start the renderer sandbox probe");
     gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
     int status = 0;
-    while (g_get_monotonic_time() < deadline) {
+    while (g_get_monotonic_time() < deadline && (!application || getppid() == application)) {
         pid_t result = waitpid(pid, &status, WNOHANG);
         if (result == pid) {
             g_spawn_close_pid(pid);
@@ -64,13 +65,15 @@ static void check_renderer_launcher(void)
                 fail("Flatpak renderer isolation is unavailable; check the Flatpak portal and flatpak-spawn");
             return;
         }
-        if (result < 0)
+        if (result < 0 && errno != EINTR)
             fail("cannot observe the renderer sandbox probe");
         g_usleep(10000);
     }
     kill(pid, SIGKILL);
-    waitpid(pid, &status, 0);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     g_spawn_close_pid(pid);
+    if (application && getppid() != application)
+        _exit(64);
     fail("renderer sandbox probe timed out");
 }
 
@@ -105,7 +108,26 @@ int main(int argc, char **argv)
     if (g_getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS") &&
         strcmp(g_getenv("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"), "0"))
         fail("renderer sandbox disabling is not supported");
-    check_renderer_launcher();
+    gboolean defer_probe = g_strcmp0(g_getenv("ENZIM_WEBKIT_DEFER_RENDERER_PROBE"), "1") == 0;
+    g_unsetenv("ENZIM_WEBKIT_DEFER_RENDERER_PROBE");
+    g_unsetenv("ENZIM_WEBKIT_RENDERER_PROBE_PID");
+    if (defer_probe) {
+        /* Exec preserves the parent PID so the application can reap this child. */
+        pid_t application = getpid();
+        pid_t probe = fork();
+        if (probe < 0)
+            fail("cannot start the renderer sandbox probe supervisor");
+        if (probe == 0) {
+            check_renderer_launcher(application);
+            _exit(0);
+        }
+        char *probe_pid = g_strdup_printf("%ld", (long)probe);
+        if (!g_setenv("ENZIM_WEBKIT_RENDERER_PROBE_PID", probe_pid, TRUE))
+            fail("cannot pass the renderer sandbox probe to the application");
+        g_free(probe_pid);
+    } else {
+        check_renderer_launcher(0);
+    }
     char *library = g_build_filename(prefix, "lib", NULL);
     char *helpers = g_build_filename(prefix, "libexec", NULL);
     char *inspector = g_build_filename(prefix, "share/wpe-webkit-2.0", NULL);

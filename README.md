@@ -57,6 +57,15 @@ The SDK validates the actual renderer's helper executable, deployment identity,
 separate mount/PID/network namespaces, seccomp and no-new-privileges. Renderer
 sandboxing and the native credential-guard handshake remain required.
 
+The runtime launcher normally waits for its Flatpak renderer compatibility
+probe before executing the application. A launcher wrapper may opt in to
+overlapping the probe with application startup by setting
+`ENZIM_WEBKIT_DEFER_RENDERER_PROBE=1`. The application must then wait for the
+specific child named by `ENZIM_WEBKIT_RENDERER_PROBE_PID` and require exit status
+zero before initializing its first native display or creating any web session.
+An invalid PID, lost child, signal, or nonzero exit must prevent web content from
+loading. Older runtimes complete the probe synchronously and supply no child PID.
+
 Build inside the matching SDK, enabling `enzui-webkit`'s `wpe` feature. Capture Cargo
 JSON and install the exact app and guard artifacts from that build:
 
