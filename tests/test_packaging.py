@@ -123,6 +123,16 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError): installer.artifacts(messages, 'demo')
         with self.assertRaises(ValueError): installer.install('', '../escape', self.root)
 
+    def test_release_pin_rejects_superseded_engines(self):
+        pin = ROOT / 'native/wpe-source.json'
+        manifest = self.root / 'source-runtime.json'
+        for commit in ('d8e67db4a0c8e0e09146871d0b06d0aa91625a0f',
+                       'c4fec31cce55292933650882fcfe1aa11cc619e3'):
+            with self.subTest(commit=commit):
+                manifest.write_text(json.dumps({'source': {'source_commit': commit}}))
+                with self.assertRaisesRegex(ValueError, 'source does not match'):
+                    runtime.verify_native(self.root, pin)
+
     def test_native_pin_and_unverified_files_are_rejected(self):
         names = ['lib/libWPEWebKit-2.0.so.1', 'lib/libWPEInjectedBundle.so',
                  'libexec/WPEWebProcess', 'libexec/WPENetworkProcess', 'libexec/WPEGPUProcess']
