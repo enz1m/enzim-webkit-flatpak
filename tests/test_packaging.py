@@ -128,7 +128,8 @@ class PackagingTests(unittest.TestCase):
         manifest = self.root / 'source-runtime.json'
         for commit in ('d8e67db4a0c8e0e09146871d0b06d0aa91625a0f',
                        'c4fec31cce55292933650882fcfe1aa11cc619e3',
-                       '7d11c58b66de56876709f6250b379fa0928662e7'):
+                       '7d11c58b66de56876709f6250b379fa0928662e7',
+                       'c9d60593ffc7b232f6ab4850482fa7415697b625'):
             with self.subTest(commit=commit):
                 manifest.write_text(json.dumps({'source': {'source_commit': commit}}))
                 with self.assertRaisesRegex(ValueError, 'source does not match'):
