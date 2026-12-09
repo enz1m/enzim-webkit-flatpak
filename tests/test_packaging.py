@@ -130,7 +130,8 @@ class PackagingTests(unittest.TestCase):
                        'c4fec31cce55292933650882fcfe1aa11cc619e3',
                        '7d11c58b66de56876709f6250b379fa0928662e7',
                        'c9d60593ffc7b232f6ab4850482fa7415697b625',
-                       '682a497b7d2c1b7bb7fad6c5a5811d7940655ae2'):
+                       '682a497b7d2c1b7bb7fad6c5a5811d7940655ae2',
+                       'ff7057de44ecd6b5105a703f1a8b06d6ff753436'):
             with self.subTest(commit=commit):
                 manifest.write_text(json.dumps({'source': {'source_commit': commit}}))
                 with self.assertRaisesRegex(ValueError, 'source does not match'):
