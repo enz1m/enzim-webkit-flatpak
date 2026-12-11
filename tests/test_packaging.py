@@ -45,6 +45,19 @@ class PackagingTests(unittest.TestCase):
         (self.root / 'runtime-manifest.json').write_text(json.dumps(manifest))
         return manifest
 
+    def test_driver_extensions_follow_the_base_branch(self):
+        import configparser
+        metadata = configparser.ConfigParser(interpolation=None)
+        metadata.optionxform = str
+        metadata.read_string('[Extension org.freedesktop.Platform.VAAPI.Intel]\ndirectory = a\n'
+                             '[Extension org.freedesktop.Platform.amd]\ndirectory = b\n'
+                             '[Extension org.freedesktop.Platform.GL]\nversions = 26.08;1.4\n')
+        runtime.pin_driver_extensions(metadata)
+        self.assertEqual(metadata['Extension org.freedesktop.Platform.VAAPI.Intel']['version'], runtime.BASE_VERSION)
+        self.assertEqual(metadata['Extension org.freedesktop.Platform.amd']['version'], runtime.BASE_VERSION)
+        self.assertNotIn('version', metadata['Extension org.freedesktop.Platform.GL'])
+        self.assertFalse(metadata.has_section('Extension org.freedesktop.Platform.VAAPI.nvidia'))
+
     def test_verified_payload(self):
         expected = self.payload()
         self.assertEqual(runtime.verify_payload(self.root), expected)

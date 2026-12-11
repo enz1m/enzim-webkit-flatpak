@@ -120,6 +120,19 @@ def add_dependencies(platform, access):
     raise ValueError('dependency closure did not converge')
 
 
+# Extension points the base declares without a version follow the runtime's
+# own branch, which has no such extensions; the drivers exist for the base's.
+DRIVER_EXTENSIONS = ('org.freedesktop.Platform.VAAPI.Intel', 'org.freedesktop.Platform.VAAPI.nvidia',
+                     'org.freedesktop.Platform.amd')
+
+
+def pin_driver_extensions(metadata):
+    for name in DRIVER_EXTENSIONS:
+        section = 'Extension ' + name
+        if metadata.has_section(section) and not {'version', 'versions'} & set(metadata[section]):
+            metadata[section]['version'] = BASE_VERSION
+
+
 def compose_base(output, kind, engine, headers):
     parent = 'org.freedesktop.' + ('Platform' if kind == 'platform' else 'Sdk')
     identity = PLATFORM if kind == 'platform' else SDK
@@ -147,6 +160,7 @@ def compose_base(output, kind, engine, headers):
     metadata['Environment']['PKG_CONFIG_PATH'] = SDK_PREFIX + '/lib/pkgconfig:/app/lib/pkgconfig'
     if kind == 'sdk':
         metadata['Extension org.freedesktop.Sdk.Extension']['version'] = BASE_VERSION
+    pin_driver_extensions(metadata)
     with (directory / 'metadata').open('w') as f:
         metadata.write(f)
     return {'ref': parent + '/x86_64/' + BASE_VERSION, 'commit': base_commit}
