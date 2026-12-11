@@ -46,6 +46,24 @@ GStreamer build dependencies. It does not install into system directories.
 The matching regression fixture is
 `tests/native/fixtures/gstreamer-retained-request-pads.c`.
 
+The `gstreamer_nvcodec` entry in `native/wpe-source.json` pins the nvcodec
+plugin to the Platform GStreamer version. Build against the matching SDK with
+GBM, EGL, libdrm and Clang with the NVPTX backend. Clang emits PTX directly
+from the patched source. The NVIDIA GL extension supplies the driver at runtime.
+The build needs no CUDA toolkit or proprietary binaries.
+
+```sh
+python3 tools/build_playback_plugin.py --plugin nvcodec \
+  --archive /path/to/gst-plugins-bad-1.28.6.tar.xz \
+  --workspace artifacts/nvcodec-build --output artifacts/nvcodec/libgstnvcodec.so
+```
+
+Check the plugin location with `gst-inspect-1.0 nvh264dec` inside the app.
+Use `GST_DEBUG=nvdecoder:5` to verify the selected memory type. NVDEC can write
+NV12 or P010 SDR frames to a tiled RGBA DMA-BUF in one CUDA pass when the
+sink advertises its modifier. Set `GST_NVDEC_DISABLE_DMABUF=1` to compare with
+the original negotiation. Check actual video pixels as well as playback counters.
+
 ## Collect a runtime
 
 After building the pinned WebKit checkout and private dependencies:
@@ -54,7 +72,8 @@ After building the pinned WebKit checkout and private dependencies:
 python3 tools/source_runtime.py --directory artifacts/native-runtime prepare \
   --checkout /path/to/enzim-webkit --build /path/to/webkit-build \
   --dependency-directory /path/to/private-libraries \
-  --gstreamer-playback-plugin artifacts/playback/libgstplayback.so
+  --gstreamer-playback-plugin artifacts/playback/libgstplayback.so \
+  --gstreamer-nvcodec-plugin artifacts/nvcodec/libgstnvcodec.so
 ```
 
 Pass each required private library directory explicitly. The packer copies

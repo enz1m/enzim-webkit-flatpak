@@ -123,11 +123,9 @@ WEBKIT_LICENSES = {
     "Inspector-three.js": "Source/WebInspectorUI/UserInterface/External/three.js/LICENSE",
 }
 DEPENDENCY_LICENSES = {"libsoup-LGPL-2": "native/patches/libsoup-COPYING", "flite": "native/patches/flite-COPYING"}
-PLAYBACK_RESOURCE = "lib/gstreamer-1.0/libgstplayback.so"
-PLAYBACK_LICENSE = "licenses/GStreamer-playback-LGPL-2.1"
 
 
-def playback_identity(value):
+def plugin_identity(value):
     if not value:
         return None
     return {key: value[key] for key in
@@ -168,24 +166,35 @@ commit `{repository}`. Compiler flags and packaged file hashes are recorded in
 """
 
 
+def verified_plugins(pin, arguments):
+    plugins = {}
+    for name in ("playback", "nvcodec"):
+        source = pin.get("gstreamer_" + name)
+        plugin = getattr(arguments, f"gstreamer_{name}_plugin", None)
+        if bool(source) != bool(plugin):
+            raise ValueError(f"{name} plugin must match its reviewed source pin")
+        if not source:
+            continue
+        receipt = json.loads(plugin.with_suffix(".json").read_text())
+        if (plugin_identity(receipt.get("source")) != plugin_identity(source)
+                or receipt.get("sha256") != digest(plugin)):
+            raise ValueError(f"{name} plugin differs from its pinned build receipt")
+        if digest(ROOT / "native" / source["patch_file"]) != source["patch_sha256"]:
+            raise ValueError(f"{name} source patch differs from its reviewed pin")
+        plugins[name] = plugin
+    return plugins
+
+
 def prepare(arguments):
     pin_path = getattr(arguments, "source_pin", None) or ROOT / "native/wpe-source.json"
     pin = json.loads(pin_path.read_text())
-    playback = pin.get("gstreamer_playback")
-    playback_plugin = getattr(arguments, "gstreamer_playback_plugin", None)
-    if bool(playback) != bool(playback_plugin):
-        raise ValueError("playback plugin must match its reviewed source pin")
+    plugins = verified_plugins(pin, arguments)
     playback_location = None
-    if playback:
-        receipt = json.loads(playback_plugin.with_suffix(".json").read_text())
-        if playback_identity(receipt.get("source")) != playback_identity(playback) or receipt.get("sha256") != digest(playback_plugin):
-            raise ValueError("playback plugin differs from its pinned build receipt")
+    if "playback" in plugins:
         plugin_directory = subprocess.check_output(
             ["pkg-config", "--variable=pluginsdir", "gstreamer-1.0"], text=True).strip()
         playback_location = str(Path(plugin_directory) / "libgstplayback.so")
         playback_target({"source": pin, "gstreamer_playback_target": playback_location})
-        if digest(ROOT / "native" / playback["patch_file"]) != playback["patch_sha256"]:
-            raise ValueError("playback source patch differs from its reviewed pin")
     if pin.get("schema") != 1 or pin.get("abi") != 1:
         raise ValueError("unsupported engine definition")
     checkout = arguments.checkout.resolve()
@@ -227,14 +236,17 @@ def prepare(arguments):
         shutil.copy2(ROOT / path, directory / "licenses" / name)
     repository = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     (directory / "NOTICE.md").write_text(notice(pin, repository))
-    if playback:
-        (directory / PLAYBACK_RESOURCE).parent.mkdir(parents=True)
-        shutil.copy2(playback_plugin, directory / PLAYBACK_RESOURCE)
-        shutil.copy2(ROOT / "native/patches/gstreamer-playback-COPYING", directory / PLAYBACK_LICENSE)
+    for name, plugin in plugins.items():
+        source = pin["gstreamer_" + name]
+        target = directory / "lib/gstreamer-1.0" / f"libgst{name}.so"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(plugin, target)
+        shutil.copy2(ROOT / "native/patches/gstreamer-playback-COPYING",
+                     directory / f"licenses/GStreamer-{name}-LGPL-2.1")
         with (directory / "NOTICE.md").open("a") as output:
-            output.write(f"\nGStreamer playback plugin {playback['version']} (LGPL-2.1-or-later): "
-                         f"{playback['archive_url']}, archive SHA-256 {playback['archive_sha256']}; "
-                         f"modified by `{playback['patch_file']}` in `source-patches/`. "
+            output.write(f"\nGStreamer {name} plugin {source['version']} (LGPL-2.1-or-later): "
+                         f"{source['archive_url']}, archive SHA-256 {source['archive_sha256']}; "
+                         f"modified by `{source['patch_file']}` in `source-patches/`. "
                          "The recipe and source patch are provided in the enzim-webkit-flatpak repository.\n")
     for name in CHILDREN:
         shutil.copy2(build / "bin" / name, directory / "libexec" / name)
@@ -271,7 +283,7 @@ def prepare(arguments):
         "build_options": build_options(cache),
         "sandbox": "built-in WebKit bubblewrap; private mount provides the compiled helper paths",
         "licenses": {"notice": "NOTICE.md", "repository_revision": repository},
-        **({"gstreamer_playback_target": playback_location} if playback else {}),
+        **({"gstreamer_playback_target": playback_location} if playback_location else {}),
     }, indent=2) + "\n")
     print(directory)
 
@@ -286,6 +298,7 @@ def main():
     package.add_argument("--checkout", type=Path, required=True)
     package.add_argument("--dependency-directory", type=Path, action="append", default=[])
     package.add_argument("--gstreamer-playback-plugin", type=Path)
+    package.add_argument("--gstreamer-nvcodec-plugin", type=Path)
     package.add_argument("--fs-verity", action="store_true")
     arguments = parser.parse_args()
     try:

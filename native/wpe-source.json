@@ -14,5 +14,12 @@
     "patch_file": "patches/gstreamer-retained-request-pads.patch",
     "patch_sha256": "b12bc47308a23589ea76930c28a73a4a1048f74eb1148bcfb589dc025c156f57"
   },
-  "inspector_resources": true
+  "inspector_resources": true,
+  "gstreamer_nvcodec": {
+    "version": "1.28.6",
+    "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.6.tar.xz",
+    "archive_sha256": "6636f2c2289ceda52c4aba971338c81e2b5780d3381bd3673c1c116ec87587c3",
+    "patch_file": "patches/gstreamer-nvcodec-dmabuf.patch",
+    "patch_sha256": "854503d5a6e812059b6219aa6a29f643180bb975d1306ebd8da100f880871c72"
+  }
 }

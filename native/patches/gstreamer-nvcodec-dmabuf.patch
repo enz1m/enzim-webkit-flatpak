@@ -1,0 +1,598 @@
+--- a/sys/nvcodec/meson.build
++++ b/sys/nvcodec/meson.build
+@@ -137,7 +137,8 @@
+   include_directories : plugin_incdirs,
+   dependencies : [gstbase_dep, gstvideo_dep, gstpbutils_dep, gstgl_dep,
+                   gstglproto_dep, gmodule_dep, gstcodecs_dep,
+-                  gstd3d11_dep, gstcuda_dep] + extra_deps,
++                  gstd3d11_dep, gstcuda_dep, dependency('libdrm'), dependency('gbm'),
++                  dependency('egl'), dependency('gstreamer-allocators-1.0')] + extra_deps,
+   override_options : ['cpp_std=c++14'],
+   install : true,
+   install_dir : plugins_install_dir,
+--- a/sys/nvcodec/gstnvdecoder.h
++++ b/sys/nvcodec/gstnvdecoder.h
+@@ -53,6 +53,11 @@
+ gboolean       gst_nv_decoder_close (GstNvDecoder * decoder);
+ 
+ gboolean       gst_nv_decoder_is_configured (GstNvDecoder * decoder);
++
++void           gst_nv_decoder_set_signal (GstNvDecoder * decoder,
++                                          GstVideoColorRange range,
++                                          GstVideoColorMatrix matrix,
++                                          GstVideoTransferFunction transfer);
+ 
+ gboolean       gst_nv_decoder_configure (GstNvDecoder * decoder,
+                                          cudaVideoCodec codec,
+--- a/sys/nvcodec/gstnvdecoder.cpp
++++ b/sys/nvcodec/gstnvdecoder.cpp
+@@ -67,6 +67,7 @@
+ #include <string.h>
+ #include <string>
+ #include <set>
++#include "gstnvdmabuf.h"
+ 
+ extern "C"
+ {
+@@ -81,6 +82,7 @@
+ 
+ typedef enum
+ {
++  GST_NV_DECODER_OUTPUT_TYPE_DMABUF = (1 << 5),
+   GST_NV_DECODER_OUTPUT_TYPE_UNKNOWN = 0,
+   GST_NV_DECODER_OUTPUT_TYPE_SYSTEM = (1 << 0),
+   GST_NV_DECODER_OUTPUT_TYPE_GL = (1 << 1),
+@@ -130,6 +132,9 @@
+   GstD3D12Device *device_12;
+ #endif
+ 
++  NvDmaBuf *dma;
++  GstVideoColorimetry signal;
++  gboolean dma_failed;
+   GstNvDecoderOutputType output_type;
+ };
+ 
+@@ -240,6 +245,7 @@
+     return FALSE;
+   }
+ 
++  decoder->dma_failed = FALSE;
+   gst_clear_cuda_stream (&decoder->stream);
+   decoder->stream = gst_cuda_stream_new (decoder->context);
+ 
+@@ -254,6 +260,8 @@
+ 
+   gst_clear_object (&self->object);
+ 
++  delete self->dma;
++  self->dma = nullptr;
+   self->output_type = GST_NV_DECODER_OUTPUT_TYPE_UNKNOWN;
+   self->configured = FALSE;
+   self->downstream_min_buffers = 0;
+@@ -290,6 +298,15 @@
+   g_return_val_if_fail (GST_IS_NV_DECODER (decoder), FALSE);
+ 
+   return decoder->configured;
++}
++
++void
++gst_nv_decoder_set_signal (GstNvDecoder * decoder, GstVideoColorRange range,
++    GstVideoColorMatrix matrix, GstVideoTransferFunction transfer)
++{
++  decoder->signal.range = range;
++  decoder->signal.matrix = matrix;
++  decoder->signal.transfer = transfer;
+ }
+ 
+ gboolean
+@@ -958,7 +975,29 @@
+     }
+   }
+ 
+-  if (can_export) {
++  if (decoder->output_type == GST_NV_DECODER_OUTPUT_TYPE_DMABUF) {
++    frame->output_buffer = decoder->dma->copy (surface,
++        GST_VIDEO_INFO_HEIGHT (&decoder->aligned_info),
++        gst_cuda_stream_get_handle (stream), decoder->signal,
++        GST_VIDEO_INFO_FORMAT (&decoder->info) == GST_VIDEO_FORMAT_P010_10LE);
++    if (!frame->output_buffer) {
++      GST_WARNING_OBJECT (decoder, "DMA-BUF transfer failed, renegotiating");
++      decoder->dma_failed = TRUE;
++      if (gst_video_decoder_negotiate (videodec) &&
++          decoder->output_type == GST_NV_DECODER_OUTPUT_TYPE_SYSTEM) {
++        frame->output_buffer = gst_video_decoder_allocate_output_buffer (videodec);
++        if (frame->output_buffer)
++          ret = gst_nv_decoder_copy_frame_to_system (decoder, surface,
++              frame->output_buffer);
++      }
++    }
++    gst_nv_dec_object_unmap_surface (decoder->object, surface);
++    gst_cuda_context_pop (nullptr);
++    if (!frame->output_buffer || ret != GST_FLOW_OK) {
++      ret = GST_FLOW_ERROR;
++      goto error;
++    }
++  } else if (can_export) {
+     GstMemory *mem;
+     GstCudaMemory *cmem;
+     GstBuffer *buf;
+@@ -1575,6 +1614,9 @@
+         (GST_CAPS_FEATURE_MEMORY_GL_MEMORY));
+     gst_caps_append (src_templ, gl_caps);
+ #endif
++    if (formats.count ("NV12") || formats.count ("P010_10LE"))
++      gst_caps_append (src_templ, gst_caps_from_string (
++          "video/x-raw(memory:DMABuf),format=DMA_DRM"));
+     gst_caps_append (src_templ, raw_caps);
+   }
+ #undef APPEND_STRING
+@@ -1918,6 +1960,14 @@
+   }
+ 
+   decoder->output_info = decoder->info;
++  auto color = input_state->info.colorimetry;
++  // Container caps can omit the range even when the sequence specifies it.
++  if (decoder->signal.range != GST_VIDEO_COLOR_RANGE_UNKNOWN)
++    color.range = decoder->signal.range;
++  if (decoder->signal.matrix != GST_VIDEO_COLOR_MATRIX_UNKNOWN)
++    color.matrix = decoder->signal.matrix;
++  if (decoder->signal.transfer != GST_VIDEO_TRANSFER_UNKNOWN)
++    color.transfer = decoder->signal.transfer;
+   prev_output_type = decoder->output_type;
+   available_types = selected_type = 0;
+ 
+@@ -1936,6 +1986,10 @@
+ 
+       for (i = 0; i < size; i++) {
+         features = gst_caps_get_features (caps, i);
++        if (features && !gst_caps_features_is_any (features) &&
++            gst_caps_features_contains (features, GST_CAPS_FEATURE_MEMORY_DMABUF) &&
++            gst_structure_has_field (gst_caps_get_structure (caps, i), "drm-format"))
++          available_types |= GST_NV_DECODER_OUTPUT_TYPE_DMABUF;
+         if (features && gst_caps_features_contains (features,
+                 GST_CAPS_FEATURE_MEMORY_CUDA_MEMORY)) {
+           GST_DEBUG_OBJECT (videodec, "found CUDA memory feature");
+@@ -1968,6 +2022,7 @@
+       }
+ 
+       if (prev_output_type != GST_NV_DECODER_OUTPUT_TYPE_UNKNOWN &&
++          prev_output_type != GST_NV_DECODER_OUTPUT_TYPE_DMABUF &&
+           (prev_output_type & available_types) == prev_output_type) {
+         selected_type = prev_output_type;
+       }
+@@ -1985,6 +2040,38 @@
+           selected_type = GST_NV_DECODER_OUTPUT_TYPE_SYSTEM;
+       }
+ 
++      if ((selected_type == GST_NV_DECODER_OUTPUT_TYPE_SYSTEM ||
++              selected_type == GST_NV_DECODER_OUTPUT_TYPE_DMABUF) &&
++          (GST_VIDEO_INFO_FORMAT (&decoder->info) == GST_VIDEO_FORMAT_NV12 ||
++              GST_VIDEO_INFO_FORMAT (&decoder->info) == GST_VIDEO_FORMAT_P010_10LE) &&
++          color.transfer != GST_VIDEO_TRANSFER_SMPTE2084 &&
++          color.transfer != GST_VIDEO_TRANSFER_ARIB_STD_B67 &&
++          (available_types & GST_NV_DECODER_OUTPUT_TYPE_DMABUF) &&
++          !(decoder->info.width % 2) && !(decoder->info.height % 2) &&
++          !decoder->dma_failed && !g_getenv ("GST_NVDEC_DISABLE_DMABUF") &&
++          gst_cuda_context_push (decoder->context)) {
++        selected_type = GST_NV_DECODER_OUTPUT_TYPE_SYSTEM;
++        std::unique_ptr<NvDmaBuf> candidate (new NvDmaBuf);
++        if (candidate->open (decoder->context, decoder->device_id,
++                decoder->info.width, decoder->info.height)) {
++          auto format = candidate->format ();
++          auto probe = gst_caps_new_simple ("video/x-raw", "format", G_TYPE_STRING,
++              "DMA_DRM", "drm-format", G_TYPE_STRING, format,
++              "width", G_TYPE_INT, decoder->info.width,
++              "height", G_TYPE_INT, decoder->info.height, nullptr);
++          gst_caps_set_features (probe, 0,
++              gst_caps_features_new_single (GST_CAPS_FEATURE_MEMORY_DMABUF));
++          if (gst_caps_can_intersect (caps, probe)) {
++            delete decoder->dma;
++            decoder->dma = candidate.release ();
++            selected_type = GST_NV_DECODER_OUTPUT_TYPE_DMABUF;
++          }
++          gst_caps_unref (probe);
++          g_free (format);
++        }
++        candidate.reset ();
++        gst_cuda_context_pop (nullptr);
++      }
+       decoder->output_type = (GstNvDecoderOutputType) selected_type;
+       GST_DEBUG_OBJECT (videodec, "Selected type %d", selected_type);
+     }
+@@ -2019,7 +2106,8 @@
+ #endif
+ 
+   state = gst_video_decoder_set_output_state (videodec,
+-      GST_VIDEO_INFO_FORMAT (&decoder->output_info),
++      decoder->output_type == GST_NV_DECODER_OUTPUT_TYPE_DMABUF ?
++      GST_VIDEO_FORMAT_RGBA : GST_VIDEO_INFO_FORMAT (&decoder->output_info),
+       GST_VIDEO_INFO_WIDTH (&decoder->output_info),
+       GST_VIDEO_INFO_HEIGHT (&decoder->output_info), input_state);
+ 
+@@ -2037,6 +2125,19 @@
+   state->caps = gst_video_info_to_caps (&state->info);
+ 
+   switch (decoder->output_type) {
++    case GST_NV_DECODER_OUTPUT_TYPE_DMABUF: {
++      auto format = decoder->dma->format ();
++      decoder->signal = color;
++      // The base decoder requires a concrete format for its unused default pool.
++      state->allocation_caps = gst_caps_copy (state->caps);
++      GST_DEBUG_OBJECT (videodec, "using DMA-BUF %s", format);
++      gst_caps_set_features (state->caps, 0,
++          gst_caps_features_new_single (GST_CAPS_FEATURE_MEMORY_DMABUF));
++      gst_caps_set_simple (state->caps, "format", G_TYPE_STRING, "DMA_DRM",
++          "drm-format", G_TYPE_STRING, format, nullptr);
++      g_free (format);
++      break;
++    }
+     case GST_NV_DECODER_OUTPUT_TYPE_CUDA:
+       GST_DEBUG_OBJECT (videodec, "using CUDA memory");
+       gst_caps_set_features (state->caps, 0,
+@@ -2362,6 +2463,7 @@
+ 
+   switch (decoder->output_type) {
+     case GST_NV_DECODER_OUTPUT_TYPE_UNKNOWN:
++    case GST_NV_DECODER_OUTPUT_TYPE_DMABUF:
+     case GST_NV_DECODER_OUTPUT_TYPE_SYSTEM:
+       /* GstVideoDecoder will take care this case */
+       break;
+--- a/sys/nvcodec/gstnvh264dec.cpp
++++ b/sys/nvcodec/gstnvh264dec.cpp
+@@ -593,6 +593,17 @@
+ 
+   GST_LOG_OBJECT (self, "new sequence");
+ 
++  const auto &signal = sps->vui_parameters;
++  bool present = sps->vui_parameters_present_flag && signal.video_signal_type_present_flag;
++  bool described = present && signal.colour_description_present_flag;
++  gst_nv_decoder_set_signal (self->decoder,
++      !present ? GST_VIDEO_COLOR_RANGE_UNKNOWN :
++      signal.video_full_range_flag ? GST_VIDEO_COLOR_RANGE_0_255 : GST_VIDEO_COLOR_RANGE_16_235,
++      described ? gst_video_color_matrix_from_iso (signal.matrix_coefficients) :
++      GST_VIDEO_COLOR_MATRIX_UNKNOWN,
++      described ? gst_video_transfer_function_from_iso (signal.transfer_characteristics) :
++      GST_VIDEO_TRANSFER_UNKNOWN);
++
+   if (sps->frame_cropping_flag) {
+     crop_width = sps->crop_rect_width;
+     crop_height = sps->crop_rect_height;
+--- a/sys/nvcodec/gstnvh265dec.cpp
++++ b/sys/nvcodec/gstnvh265dec.cpp
+@@ -607,6 +607,17 @@
+ 
+   GST_LOG_OBJECT (self, "new sequence");
+ 
++  const auto &signal = sps->vui_params;
++  bool present = sps->vui_parameters_present_flag && signal.video_signal_type_present_flag;
++  bool described = present && signal.colour_description_present_flag;
++  gst_nv_decoder_set_signal (self->decoder,
++      !present ? GST_VIDEO_COLOR_RANGE_UNKNOWN :
++      signal.video_full_range_flag ? GST_VIDEO_COLOR_RANGE_0_255 : GST_VIDEO_COLOR_RANGE_16_235,
++      described ? gst_video_color_matrix_from_iso (signal.matrix_coefficients) :
++      GST_VIDEO_COLOR_MATRIX_UNKNOWN,
++      described ? gst_video_transfer_function_from_iso (signal.transfer_characteristics) :
++      GST_VIDEO_TRANSFER_UNKNOWN);
++
+   if (sps->conformance_window_flag) {
+     crop_width = sps->crop_rect_width;
+     crop_height = sps->crop_rect_height;
+--- a/sys/nvcodec/gstnvvp9dec.cpp
++++ b/sys/nvcodec/gstnvvp9dec.cpp
+@@ -486,6 +486,26 @@
+   guint max_width, max_height;
+ 
+   GST_LOG_OBJECT (self, "new sequence");
++
++  GstVideoColorMatrix matrix = GST_VIDEO_COLOR_MATRIX_UNKNOWN;
++  switch (frame_hdr->color_space) {
++    case GST_VP9_CS_BT_601:
++    case GST_VP9_CS_SMPTE_170:
++      matrix = GST_VIDEO_COLOR_MATRIX_BT601;
++      break;
++    case GST_VP9_CS_BT_709:
++      matrix = GST_VIDEO_COLOR_MATRIX_BT709;
++      break;
++    case GST_VP9_CS_BT_2020:
++      matrix = GST_VIDEO_COLOR_MATRIX_BT2020;
++      break;
++    case GST_VP9_CS_SMPTE_240:
++      matrix = GST_VIDEO_COLOR_MATRIX_SMPTE240M;
++      break;
++  }
++  gst_nv_decoder_set_signal (self->decoder,
++      frame_hdr->color_range ? GST_VIDEO_COLOR_RANGE_0_255 : GST_VIDEO_COLOR_RANGE_16_235,
++      matrix, GST_VIDEO_TRANSFER_UNKNOWN);
+ 
+   self->width = frame_hdr->width;
+   self->height = frame_hdr->height;
+--- a/sys/nvcodec/gstnvav1dec.cpp
++++ b/sys/nvcodec/gstnvav1dec.cpp
+@@ -517,6 +517,12 @@
+   guint max_width, max_height;
+ 
+   GST_LOG_OBJECT (self, "new sequence");
++
++  const auto &signal = seq_hdr->color_config;
++  gst_nv_decoder_set_signal (self->decoder,
++      signal.color_range ? GST_VIDEO_COLOR_RANGE_0_255 : GST_VIDEO_COLOR_RANGE_16_235,
++      gst_video_color_matrix_from_iso (signal.matrix_coefficients),
++      gst_video_transfer_function_from_iso (signal.transfer_characteristics));
+ 
+   if (seq_hdr->seq_profile != GST_AV1_PROFILE_0) {
+     GST_WARNING_OBJECT (self, "Unsupported profile %d", seq_hdr->seq_profile);
+--- /dev/null
++++ b/sys/nvcodec/gstnvdmabuf.h
+@@ -0,0 +1,230 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++
++#include <cudaEGL.h>
++#include "nv12_ptx.h"
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <gbm.h>
++#include <gst/allocators/gstdmabuf.h>
++#include <gst/video/video-info-dma.h>
++#include <gmodule.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/stat.h>
++#include <memory>
++#include <vector>
++#include <poll.h>
++#include <drm_fourcc.h>
++
++class NvDmaBuf {
++  int fd = -1;
++  gbm_device *device = nullptr;
++  EGLDisplay display = EGL_NO_DISPLAY;
++  GModule *cuda = nullptr;
++  CUresult (*register_image) (CUgraphicsResource *, EGLImageKHR, unsigned) = nullptr;
++  CUresult (*get_frame) (CUeglFrame *, CUgraphicsResource, unsigned, unsigned) = nullptr;
++
++  CUresult (*create_surface) (guint64 *, const CUDA_RESOURCE_DESC *) = nullptr;
++  CUresult (*destroy_surface) (guint64) = nullptr;
++  struct Image {
++    guint64 target = 0;
++    CUresult (*release) (guint64) = nullptr;
++    EGLDisplay display;
++    gbm_bo *bo = nullptr;
++    EGLImage image = EGL_NO_IMAGE;
++    CUgraphicsResource resource = nullptr;
++    GstMemory *memory = nullptr;
++    CUeglFrame frame = {};
++    gsize offsets[GST_VIDEO_MAX_PLANES] = {};
++    gint strides[GST_VIDEO_MAX_PLANES] = {};
++
++    explicit Image (EGLDisplay d) : display (d) {}
++    ~Image () {
++      if (target)
++        release (target);
++      if (resource)
++        CuGraphicsUnregisterResource (resource);
++      if (image)
++        eglDestroyImage (display, image);
++      if (memory)
++        gst_memory_unref (memory);
++      if (bo)
++        gbm_bo_destroy (bo);
++    }
++  };
++
++  std::vector<std::unique_ptr<Image>> pool;
++  guint width, height;
++  guint64 modifier = 0;
++  CUmodule module = nullptr;
++  CUfunction kernel = nullptr;
++  GstCudaContext *context = nullptr;
++
++  std::unique_ptr<Image> allocate () {
++    std::unique_ptr<Image> out (new Image (display));
++    auto bo = gbm_bo_create (device, width, height, GBM_FORMAT_ABGR8888, GBM_BO_USE_RENDERING);
++    out->bo = bo;
++    if (!bo || gbm_bo_get_plane_count (bo) != 1)
++      return nullptr;
++    auto mod = gbm_bo_get_modifier (bo);
++    if (fourcc_mod_get_vendor (mod) != DRM_FORMAT_MOD_VENDOR_NVIDIA)
++      return nullptr;
++    int dma = gbm_bo_get_fd_for_plane (bo, 0);
++    if (dma < 0)
++      return nullptr;
++    struct stat st;
++    if (fstat (dma, &st) || st.st_size <= 0) {
++      close (dma);
++      return nullptr;
++    }
++    auto allocator = gst_dmabuf_allocator_new ();
++    out->memory = gst_dmabuf_allocator_alloc (allocator, dma, st.st_size);
++    gst_object_unref (allocator);
++    if (!out->memory) {
++      close (dma);
++      return nullptr;
++    }
++    out->offsets[0] = gbm_bo_get_offset (bo, 0);
++    out->strides[0] = gbm_bo_get_stride_for_plane (bo, 0);
++    EGLAttrib attrs[] = {
++      EGL_WIDTH, width, EGL_HEIGHT, height, EGL_LINUX_DRM_FOURCC_EXT, GBM_FORMAT_ABGR8888,
++      EGL_DMA_BUF_PLANE0_FD_EXT, dma,
++      EGL_DMA_BUF_PLANE0_OFFSET_EXT, (EGLAttrib) out->offsets[0],
++      EGL_DMA_BUF_PLANE0_PITCH_EXT, out->strides[0],
++      EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, (EGLAttrib) (mod & 0xffffffff),
++      EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT, (EGLAttrib) (mod >> 32), EGL_NONE
++    };
++    out->image = eglCreateImage (display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT,
++        nullptr, attrs);
++    if (!out->image || !gst_cuda_result (register_image (&out->resource, out->image, 0)) ||
++        !gst_cuda_result (get_frame (&out->frame, out->resource, 0, 0)) ||
++        out->frame.frameType != CU_EGL_FRAME_TYPE_ARRAY || out->frame.planeCount != 1 ||
++        !out->frame.frame.pArray[0])
++      return nullptr;
++    CUDA_RESOURCE_DESC desc = {};
++    desc.resType = CU_RESOURCE_TYPE_ARRAY;
++    desc.res.array.hArray = out->frame.frame.pArray[0];
++    out->release = destroy_surface;
++    if (!gst_cuda_result (create_surface (&out->target, &desc)))
++      return nullptr;
++    return out;
++  }
++
++public:
++  ~NvDmaBuf () {
++    bool current = context && gst_cuda_context_push (context);
++    pool.clear ();
++    if (current) {
++      if (module)
++        CuModuleUnload (module);
++      gst_cuda_context_pop (nullptr);
++    }
++    gst_clear_object (&context);
++    if (display)
++      eglTerminate (display);
++    if (device)
++      gbm_device_destroy (device);
++    if (fd >= 0)
++      close (fd);
++    if (cuda)
++      g_module_close (cuda);
++  }
++
++  gchar *format () const {
++    return gst_video_dma_drm_fourcc_to_string (GBM_FORMAT_ABGR8888, modifier);
++  }
++
++  bool open (GstCudaContext *ctx, guint id, guint w, guint h) {
++    width = w;
++    height = h;
++    auto devices = (PFNEGLQUERYDEVICESEXTPROC) eglGetProcAddress ("eglQueryDevicesEXT");
++    auto attribute = (PFNEGLQUERYDEVICEATTRIBEXTPROC) eglGetProcAddress ("eglQueryDeviceAttribEXT");
++    auto query = (PFNEGLQUERYDEVICESTRINGEXTPROC) eglGetProcAddress ("eglQueryDeviceStringEXT");
++    EGLDeviceEXT list[32];
++    EGLint count;
++    if (!devices || !attribute || !query || !devices (32, list, &count))
++      return false;
++    for (int i = 0; i < count; ++i) {
++      EGLAttrib ordinal;
++      if (!attribute (list[i], EGL_CUDA_DEVICE_NV, &ordinal) || ordinal != id)
++        continue;
++      auto path = query (list[i], EGL_DRM_RENDER_NODE_FILE_EXT);
++      if (path)
++        fd = ::open (path, O_RDWR | O_CLOEXEC);
++      break;
++    }
++    if (fd < 0 || !(device = gbm_create_device (fd)))
++      return false;
++    display = eglGetPlatformDisplay (EGL_PLATFORM_GBM_KHR, device, nullptr);
++    if (!display || !eglInitialize (display, nullptr, nullptr))
++      return false;
++    cuda = g_module_open ("libcuda.so.1", G_MODULE_BIND_LOCAL);
++    if (!cuda ||
++        !g_module_symbol (cuda, "cuSurfObjectCreate", (gpointer *) &create_surface) ||
++        !g_module_symbol (cuda, "cuSurfObjectDestroy", (gpointer *) &destroy_surface) ||
++        !g_module_symbol (cuda, "cuGraphicsEGLRegisterImage", (gpointer *) &register_image) ||
++        !g_module_symbol (cuda, "cuGraphicsResourceGetMappedEglFrame", (gpointer *) &get_frame))
++      return false;
++    context = (GstCudaContext *) gst_object_ref (ctx);
++    if (!gst_cuda_result (CuModuleLoadData (&module, nv12_ptx)) ||
++        !gst_cuda_result (CuModuleGetFunction (&kernel, module, "convert")))
++      return false;
++    auto first = allocate ();
++    if (!first)
++      return false;
++    modifier = gbm_bo_get_modifier (first->bo);
++    pool.push_back (std::move (first));
++    return true;
++  }
++
++  GstBuffer *copy (GstNvDecSurface *surface, guint rows, CUstream stream,
++      GstVideoColorimetry color, guint ten_bit) {
++    // The compositor retains the sample while it can redraw the frame.
++    // Also skip buffers with outstanding implicit read fences.
++    Image *out = nullptr;
++    std::unique_ptr<Image> extra;
++    for (auto &entry : pool) {
++      if (GST_MINI_OBJECT_REFCOUNT_VALUE (entry->memory) != 1)
++        continue;
++      pollfd check = { gst_dmabuf_memory_get_fd (entry->memory), POLLOUT, 0 };
++      if (poll (&check, 1, 0) == 1 && (check.revents & POLLOUT)) {
++        out = entry.get ();
++        break;
++      }
++    }
++    if (!out) {
++      extra = allocate ();
++      if (!extra || modifier != gbm_bo_get_modifier (extra->bo))
++        return nullptr;
++      out = extra.get ();
++      if (pool.size () < 12)
++        pool.push_back (std::move (extra));
++    }
++    double kr, kb;
++    if (!gst_video_color_matrix_get_Kr_Kb (color.matrix, &kr, &kb))
++      gst_video_color_matrix_get_Kr_Kb (height >= 720 ?
++          GST_VIDEO_COLOR_MATRIX_BT709 : GST_VIDEO_COLOR_MATRIX_BT601, &kr, &kb);
++    bool full = color.range == GST_VIDEO_COLOR_RANGE_0_255;
++    float offset = full ? 0 : 16;
++    float scale = full ? 1 : 255.f / 219;
++    float chroma = full ? 1 : 255.f / 224;
++    float rv = 2 * (1 - kr) * chroma;
++    float bu = 2 * (1 - kb) * chroma;
++    float gu = -kb * bu / (1 - kr - kb);
++    float gv = -kr * rv / (1 - kr - kb);
++    void *args[] = { &surface->devptr, &surface->pitch, &rows,
++      &out->target, &width, &height, &ten_bit,
++      &offset, &scale, &rv, &gu, &gv, &bu };
++    // The recipient gets a DMA-BUF without a CUDA stream or acquire fence.
++    if (!gst_cuda_result (CuLaunchKernel (kernel, (width + 31) / 32,
++            (height + 7) / 8, 1, 32, 8, 1, 0, stream, args, nullptr)) ||
++        !gst_cuda_result (CuStreamSynchronize (stream)))
++      return nullptr;
++    auto buffer = gst_buffer_new ();
++    gst_buffer_append_memory (buffer, gst_memory_ref (out->memory));
++    gst_buffer_add_video_meta_full (buffer, GST_VIDEO_FRAME_FLAG_NONE,
++        GST_VIDEO_FORMAT_RGBA, width, height, 1, out->offsets, out->strides);
++    return buffer;
++  }
++};
+--- /dev/null
++++ b/sys/nvcodec/nv12.cu
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: LGPL-2.1-or-later
++static __attribute__((device)) unsigned char clamp_byte(float v)
++{
++  return v <= 0 ? 0 : v >= 255 ? 255 : (unsigned char) (v + 0.5f);
++}
++
++extern "C" __attribute__((global)) void convert(const unsigned char *src,
++    unsigned pitch, unsigned rows, unsigned long long dst,
++    unsigned width, unsigned height, unsigned ten_bit, float offset, float scale,
++    float rv, float gu, float gv, float bu)
++{
++  unsigned x = __nvvm_read_ptx_sreg_ctaid_x() * 32 + __nvvm_read_ptx_sreg_tid_x();
++  unsigned y = __nvvm_read_ptx_sreg_ctaid_y() * 8 + __nvvm_read_ptx_sreg_tid_y();
++  if (x >= width || y >= height)
++    return;
++  auto luma_row = src + y * pitch;
++  auto chroma_row = src + (rows + y / 2) * pitch;
++  unsigned uv = x & ~1u;
++  float luma, u, v;
++  if (ten_bit) {
++    auto y16 = reinterpret_cast<const unsigned short *>(luma_row);
++    auto uv16 = reinterpret_cast<const unsigned short *>(chroma_row);
++    luma = y16[x] / 256.f;
++    u = uv16[uv] / 256.f;
++    v = uv16[uv + 1] / 256.f;
++  } else {
++    luma = luma_row[x];
++    u = chroma_row[uv];
++    v = chroma_row[uv + 1];
++  }
++  luma = (luma - offset) * scale;
++  u -= 128.f;
++  v -= 128.f;
++  unsigned r = clamp_byte(luma + rv * v);
++  unsigned g = clamp_byte(luma + gu * u + gv * v);
++  unsigned b = clamp_byte(luma + bu * u);
++  unsigned pixel = 0xff000000u | (b << 16) | (g << 8) | r;
++  asm volatile ("sust.b.2d.b32.trap [%0, {%1, %2}], %3;" :: "l"(dst), "r"(x * 4), "r"(y), "r"(pixel));
++}

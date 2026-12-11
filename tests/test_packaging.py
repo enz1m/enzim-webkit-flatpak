@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -16,6 +17,7 @@ def module(name, filename):
 
 
 runtime = module('runtime', 'runtime.py')
+source_runtime = module('source_runtime', 'source_runtime.py')
 installer = module('installer', 'install-app.py')
 
 
@@ -24,6 +26,39 @@ class PackagingTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+
+    def test_nvcodec_requires_matching_source_and_binary(self):
+        pin = json.loads((ROOT / 'native/wpe-source.json').read_text())
+        source = pin['gstreamer_nvcodec']
+        plugin = self.root / 'libgstnvcodec.so'
+        plugin.write_bytes(b'plugin')
+        args = SimpleNamespace(gstreamer_nvcodec_plugin=plugin)
+        recipe = {'gstreamer_nvcodec': source}
+        receipt = {'source': source, 'sha256': runtime.digest(plugin)}
+        plugin.with_suffix('.json').write_text(json.dumps(receipt))
+        self.assertEqual(source_runtime.verified_plugins(recipe, args), {'nvcodec': plugin})
+        with self.assertRaisesRegex(ValueError, 'reviewed source pin'):
+            source_runtime.verified_plugins(recipe, SimpleNamespace())
+        with self.assertRaisesRegex(ValueError, 'build receipt'):
+            source_runtime.verified_plugins({'gstreamer_nvcodec': pin['gstreamer_playback']}, args)
+        plugin.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'build receipt'):
+            source_runtime.verified_plugins(recipe, args)
+
+    def test_nvcodec_cannot_be_omitted_from_a_pinned_runtime(self):
+        pin = ROOT / 'native/wpe-source.json'
+        source = json.loads(pin.read_text())
+        required = ['lib/libWPEWebKit-2.0.so.1', 'lib/libWPEInjectedBundle.so',
+                    'libexec/WPEWebProcess', 'libexec/WPENetworkProcess', 'libexec/WPEGPUProcess',
+                    'lib/gstreamer-1.0/libgstplayback.so']
+        manifest = {'source': source, 'files': dict.fromkeys(required, {})}
+        (self.root / 'source-runtime.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'lacks required'):
+            runtime.verify_native(self.root, pin)
+        del source['gstreamer_nvcodec']
+        (self.root / 'source-runtime.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, 'nvcodec plugin source'):
+            runtime.verify_native(self.root, pin)
 
     def test_documented_runtime_refs_match_producer(self):
         config = json.loads((ROOT / 'manifests/platform.json').read_text())

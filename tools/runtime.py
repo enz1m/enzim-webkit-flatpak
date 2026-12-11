@@ -46,6 +46,12 @@ def verify_native(directory, pin_path):
     if manifest['source']['source_commit'] not in [pin['source_commit'], *pin.get('compatible_build_commits', [])]:
         raise ValueError('native package source does not match the requested pin')
     required = {'lib/libWPEWebKit-2.0.so.1', 'lib/libWPEInjectedBundle.so'}
+    for name in ('playback', 'nvcodec'):
+        key = 'gstreamer_' + name
+        if pin.get(key) != manifest['source'].get(key):
+            raise ValueError(name + ' plugin source does not match the requested pin')
+        if pin.get(key):
+            required.add(f'lib/gstreamer-1.0/libgst{name}.so')
     required.update('libexec/' + p for p in ('WPEWebProcess', 'WPENetworkProcess', 'WPEGPUProcess'))
     if not required <= manifest['files'].keys():
         raise ValueError('native package lacks required libraries or helper processes')
@@ -91,9 +97,7 @@ def sdk_run(command, access, runtime='org.freedesktop.Sdk'):
 def add_dependencies(platform, access):
     seeds = [platform / 'lib/libWPEWebKit-2.0.so.1', platform / 'lib/libWPEInjectedBundle.so',
              *sorted((platform / 'libexec').iterdir())]
-    plugin = platform / 'lib/gstreamer-1.0/libgstplayback.so'
-    if plugin.exists():
-        seeds.append(plugin)
+    seeds.extend(sorted((platform / 'lib/gstreamer-1.0').glob('libgst*.so')))
     added = []
     for _ in range(12):
         result = sdk_run(['prefix=$1; shift; LD_LIBRARY_PATH="$prefix/lib" ldd -r "$@" 2>&1', str(platform), *map(str, seeds)], access,
