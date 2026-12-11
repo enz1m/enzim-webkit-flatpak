@@ -48,8 +48,10 @@ The matching regression fixture is
 
 The `gstreamer_nvcodec` entry in `native/wpe-source.json` pins the nvcodec
 plugin to the Platform GStreamer version. Build against the matching SDK with
-GBM, EGL, libdrm and Clang with the NVPTX backend. Clang emits PTX directly
-from the patched source. The NVIDIA GL extension supplies the driver at runtime.
+GBM, EGL, libdrm and Clang with the NVPTX backend, such as the
+`org.freedesktop.Sdk.Extension.llvm22//26.08` extension's `clang++` on `PATH`.
+The WebKit SDK itself has no Clang. Clang emits PTX directly from the patched
+source. The NVIDIA GL extension supplies the driver at runtime.
 The build needs no CUDA toolkit or proprietary binaries.
 
 ```sh
