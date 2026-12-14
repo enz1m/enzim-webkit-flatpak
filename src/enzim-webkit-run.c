@@ -1,15 +1,17 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
+#include <fcntl.h>
 #include <glib.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-static void fail(const char *message)
+static _Noreturn void fail(const char *message)
 {
     g_printerr("enzim-webkit: %s\n", message);
     exit(64);
@@ -44,6 +46,122 @@ static void check_cpu(const char *cpu)
         return;
 #endif
     fail("this engine requires a CPU instruction set unavailable on this system");
+}
+
+static char *probe_cache_path_from(const char *abi, const char *version,
+                                   const char *boot_id_path,
+                                   const char *flatpak_info_path,
+                                   const char *flatpak_spawn_path)
+{
+    const char *no_cache = g_getenv("ENZIM_WEBKIT_NO_PROBE_CACHE");
+    if (no_cache && !strcmp(no_cache, "1"))
+        return NULL;
+    const char *cache_home = g_getenv("XDG_CACHE_HOME");
+    if (!cache_home || cache_home[0] != '/')
+        return NULL;
+
+    char *boot_id = NULL;
+    gsize boot_len = 0;
+    if (!g_file_get_contents(boot_id_path, &boot_id, &boot_len, NULL) || !boot_len) {
+        g_free(boot_id);
+        return NULL;
+    }
+
+    char *flatpak_info = NULL;
+    gsize info_len = 0;
+    if (!g_file_get_contents(flatpak_info_path, &flatpak_info, &info_len, NULL) || !info_len) {
+        g_free(boot_id);
+        g_free(flatpak_info);
+        return NULL;
+    }
+
+    char *spawn_bytes = NULL;
+    gsize spawn_len = 0;
+    if (!g_file_get_contents(flatpak_spawn_path, &spawn_bytes, &spawn_len, NULL) || !spawn_len) {
+        g_free(boot_id);
+        g_free(flatpak_info);
+        g_free(spawn_bytes);
+        return NULL;
+    }
+
+    GChecksum *checksum = g_checksum_new(G_CHECKSUM_SHA256);
+    g_checksum_update(checksum, (const guchar *)"renderer-probe-v2\n", 18);
+    g_checksum_update(checksum, (const guchar *)abi, strlen(abi));
+    g_checksum_update(checksum, (const guchar *)"\n", 1);
+    g_checksum_update(checksum, (const guchar *)version, strlen(version));
+    g_checksum_update(checksum, (const guchar *)"\n", 1);
+    g_checksum_update(checksum, (const guchar *)boot_id, boot_len);
+    g_checksum_update(checksum, (const guchar *)"\n", 1);
+
+    gboolean saw_runtime_commit = FALSE;
+    char **lines = g_strsplit(flatpak_info, "\n", -1);
+    for (char **it = lines; it && *it; ++it) {
+        if (g_str_has_prefix(*it, "app-commit=") ||
+            g_str_has_prefix(*it, "runtime-commit=") ||
+            g_str_has_prefix(*it, "runtime-extensions=") ||
+            g_str_has_prefix(*it, "app-extensions=")) {
+            if (g_str_has_prefix(*it, "runtime-commit="))
+                saw_runtime_commit = TRUE;
+            g_checksum_update(checksum, (const guchar *)*it, strlen(*it));
+            g_checksum_update(checksum, (const guchar *)"\n", 1);
+        }
+    }
+    g_strfreev(lines);
+    g_free(boot_id);
+    g_free(flatpak_info);
+
+    if (!saw_runtime_commit) {
+        g_free(spawn_bytes);
+        g_checksum_free(checksum);
+        return NULL;
+    }
+
+    g_checksum_update(checksum, (const guchar *)"flatpak-spawn\n", 14);
+    g_checksum_update(checksum, (const guchar *)spawn_bytes, (gssize)spawn_len);
+    g_free(spawn_bytes);
+
+    char *filename = g_strdup_printf("renderer-probe.%s.ok", g_checksum_get_string(checksum));
+    char *path = g_build_filename(cache_home, "enzim-webkit", filename, NULL);
+    g_free(filename);
+    g_checksum_free(checksum);
+    return path;
+}
+
+static char *probe_cache_path(const char *abi, const char *version)
+{
+    return probe_cache_path_from(abi, version,
+        "/proc/sys/kernel/random/boot_id", "/.flatpak-info", "/usr/bin/flatpak-spawn");
+}
+
+static gboolean probe_cache_valid(const char *path)
+{
+    if (!path)
+        return FALSE;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return FALSE;
+    struct stat st;
+    char buf[4];
+    ssize_t n = 0;
+    gboolean ok = fstat(fd, &st) == 0
+        && S_ISREG(st.st_mode)
+        && st.st_uid == geteuid()
+        && (st.st_mode & 0022) == 0
+        && st.st_size == 3
+        && (n = read(fd, buf, sizeof(buf))) == 3
+        && memcmp(buf, "ok\n", 3) == 0;
+    close(fd);
+    return ok;
+}
+
+static void probe_cache_record(const char *path)
+{
+    if (!path)
+        return;
+    char *dir = g_path_get_dirname(path);
+    if (g_mkdir_with_parents(dir, 0700) == 0)
+        g_file_set_contents_full(path, "ok\n", 3, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+    g_free(dir);
 }
 
 static void check_renderer_launcher(pid_t application)
@@ -111,23 +229,29 @@ int main(int argc, char **argv)
     gboolean defer_probe = g_strcmp0(g_getenv("ENZIM_WEBKIT_DEFER_RENDERER_PROBE"), "1") == 0;
     g_unsetenv("ENZIM_WEBKIT_DEFER_RENDERER_PROBE");
     g_unsetenv("ENZIM_WEBKIT_RENDERER_PROBE_PID");
-    if (defer_probe) {
-        /* Exec preserves the parent PID so the application can reap this child. */
-        pid_t application = getpid();
-        pid_t probe = fork();
-        if (probe < 0)
-            fail("cannot start the renderer sandbox probe supervisor");
-        if (probe == 0) {
-            check_renderer_launcher(application);
-            _exit(0);
+    char *cache_path = probe_cache_path(abi, version);
+    if (!probe_cache_valid(cache_path)) {
+        if (defer_probe) {
+            /* Exec preserves the parent PID so the application can reap this child. */
+            pid_t application = getpid();
+            pid_t probe = fork();
+            if (probe < 0)
+                fail("cannot start the renderer sandbox probe supervisor");
+            if (probe == 0) {
+                check_renderer_launcher(application);
+                probe_cache_record(cache_path);
+                _exit(0);
+            }
+            char *probe_pid = g_strdup_printf("%ld", (long)probe);
+            if (!g_setenv("ENZIM_WEBKIT_RENDERER_PROBE_PID", probe_pid, TRUE))
+                fail("cannot pass the renderer sandbox probe to the application");
+            g_free(probe_pid);
+        } else {
+            check_renderer_launcher(0);
+            probe_cache_record(cache_path);
         }
-        char *probe_pid = g_strdup_printf("%ld", (long)probe);
-        if (!g_setenv("ENZIM_WEBKIT_RENDERER_PROBE_PID", probe_pid, TRUE))
-            fail("cannot pass the renderer sandbox probe to the application");
-        g_free(probe_pid);
-    } else {
-        check_renderer_launcher(0);
     }
+    g_free(cache_path);
     char *library = g_build_filename(prefix, "lib", NULL);
     char *helpers = g_build_filename(prefix, "libexec", NULL);
     char *inspector = g_build_filename(prefix, "share/wpe-webkit-2.0", NULL);
