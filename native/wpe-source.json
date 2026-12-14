@@ -4,7 +4,7 @@
   "version": "2.55.0",
   "repository": "https://github.com/enz1m/enzim-webkit.git",
   "branch": "enzim",
-  "source_commit": "97d2766cb78664d384b1fb3b255d5c242916e653",
+  "source_commit": "dc012019f99718a8e164d3d9f2bcc84904a5b96e",
   "upstream_commit": "b74592135f6378beaeec14c85c8fa2937a30473b",
   "upstream_revision": "324516@main",
   "gstreamer_playback": {
