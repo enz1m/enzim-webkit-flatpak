@@ -2,11 +2,13 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
 
 
 def module(name, filename):
@@ -17,6 +19,7 @@ def module(name, filename):
 
 
 runtime = module('runtime', 'runtime.py')
+gstreamer_runtime = runtime.gstreamer_runtime
 source_runtime = module('source_runtime', 'source_runtime.py')
 installer = module('installer', 'install-app.py')
 
@@ -92,6 +95,27 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(metadata['Extension org.freedesktop.Platform.amd']['version'], runtime.BASE_VERSION)
         self.assertNotIn('version', metadata['Extension org.freedesktop.Platform.GL'])
         self.assertFalse(metadata.has_section('Extension org.freedesktop.Platform.VAAPI.nvidia'))
+
+    def test_newer_gstreamer_replaces_only_what_the_base_ships(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            usr, built = Path(temporary) / 'base', Path(temporary) / 'built'
+            libraries = 'lib/x86_64-linux-gnu'
+            for root, version in ((usr, 2806), (built / 'usr', 2810)):
+                (root / libraries / 'gstreamer-1.0').mkdir(parents=True)
+                (root / libraries / f'libgstbase-1.0.so.0.{version}.0').write_text(str(version))
+                (root / libraries / 'libgstbase-1.0.so.0').symlink_to(f'libgstbase-1.0.so.0.{version}.0')
+                (root / libraries / 'gstreamer-1.0/libgstisomp4.so').write_text(str(version))
+            (usr / libraries / 'gstreamer-1.0/libgstpipewire.so').write_text('other project')
+            (built / 'usr' / libraries / 'gstreamer-1.0/libgstnew.so').write_text('new')
+            gstreamer_runtime.replace(usr, built)
+            self.assertEqual({str(p.relative_to(usr / libraries)): p.read_text()
+                              for p in (usr / libraries).rglob('*') if p.is_file()},
+                             {'libgstbase-1.0.so.0': '2810', 'libgstbase-1.0.so.0.2810.0': '2810',
+                              'gstreamer-1.0/libgstisomp4.so': '2810',
+                              'gstreamer-1.0/libgstpipewire.so': 'other project'})
+            (usr / libraries / 'gstreamer-1.0/libgstold.so').write_text('2806')
+            with self.assertRaisesRegex(ValueError, 'lacks a plugin'):
+                gstreamer_runtime.replace(usr, built)
 
     def test_verified_payload(self):
         expected = self.payload()

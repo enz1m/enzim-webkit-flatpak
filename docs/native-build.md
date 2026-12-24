@@ -29,14 +29,25 @@ engine-maintainer job; apps consume its resulting libraries.
 - `native/libsoup.json` pins libsoup 3.8.2 and the CONNECT hardening patch.
   `tools/soup_runtime.py` downloads, verifies and builds this dependency in a
   chosen workspace. It retains source, patch, license and build provenance.
+- `native/gstreamer.json` pins the GStreamer release that replaces the older one
+  in the base runtime. Run `tools/gstreamer_runtime.py` on a host with
+  `org.freedesktop.Sdk//26.08` installed. It builds every module with the base's
+  options inside that SDK. Pass its output to `tools/runtime.py prepare
+  --gstreamer`. Remove this step when the base ships the same or a newer release:
+
+```sh
+python3 tools/gstreamer_runtime.py --archives artifacts/archives \
+  --workspace artifacts/gstreamer-build --output artifacts/gstreamer
+```
+
 - `native/flite.json` identifies unmodified Flite 2.2 and its source/license.
   Supply its built libraries when collecting native runtime dependencies.
-- `native/gstreamer-playback.json` identifies GStreamer 1.28.5 and the retained
+- `native/gstreamer-playback.json` identifies GStreamer 1.28.10 and the retained
   request-pad patch. Download the archive from its `archive_url` outside Git and
   supply it explicitly:
 
 ```sh
-python3 tools/build_playback_plugin.py --archive /path/to/gst-plugins-base-1.28.5.tar.xz \
+python3 tools/build_playback_plugin.py --archive /path/to/gst-plugins-base-1.28.10.tar.xz \
   --workspace artifacts/playback-build --output artifacts/playback/libgstplayback.so
 ```
 
@@ -56,7 +67,7 @@ The build needs no CUDA toolkit or proprietary binaries.
 
 ```sh
 python3 tools/build_playback_plugin.py --plugin nvcodec \
-  --archive /path/to/gst-plugins-bad-1.28.6.tar.xz \
+  --archive /path/to/gst-plugins-bad-1.28.10.tar.xz \
   --workspace artifacts/nvcodec-build --output artifacts/nvcodec/libgstnvcodec.so
 ```
 

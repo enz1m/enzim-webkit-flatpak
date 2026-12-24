@@ -8,17 +8,17 @@
   "upstream_commit": "b74592135f6378beaeec14c85c8fa2937a30473b",
   "upstream_revision": "324516@main",
   "gstreamer_playback": {
-    "version": "1.28.5",
-    "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.5.tar.xz",
-    "archive_sha256": "776f19228f91fd25bbf54d9850597e158507f594872a52b9b6814e2429b43eaa",
+    "version": "1.28.10",
+    "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz",
+    "archive_sha256": "b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab",
     "patch_file": "patches/gstreamer-retained-request-pads.patch",
     "patch_sha256": "b12bc47308a23589ea76930c28a73a4a1048f74eb1148bcfb589dc025c156f57"
   },
   "inspector_resources": true,
   "gstreamer_nvcodec": {
-    "version": "1.28.6",
-    "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.6.tar.xz",
-    "archive_sha256": "6636f2c2289ceda52c4aba971338c81e2b5780d3381bd3673c1c116ec87587c3",
+    "version": "1.28.10",
+    "archive_url": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz",
+    "archive_sha256": "d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae",
     "patch_file": "patches/gstreamer-nvcodec-dmabuf.patch",
     "patch_sha256": "854503d5a6e812059b6219aa6a29f643180bb975d1306ebd8da100f880871c72"
   }

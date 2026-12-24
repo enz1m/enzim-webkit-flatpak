@@ -1,0 +1,109 @@
+{
+  "version": "1.28.10",
+  "base_version": "1.28.6",
+  "other_plugins": ["dav1d", "gif", "hlssink3", "nice", "pipewire", "rsrtp", "spotify"],
+  "url": "https://gstreamer.freedesktop.org/src/{name}/{name}-{version}.tar.xz",
+  "modules": [
+    {
+      "name": "gstreamer",
+      "sha256": "041320e1889a998af84084546dbc4028d977727c4b9e247e67b6716dc0e597f8",
+      "options": [
+        "-Dexamples=disabled",
+        "-Dbenchmarks=disabled",
+        "-Dintrospection=enabled",
+        "-Dlibunwind=enabled",
+        "-Dlibdw=enabled",
+        "-Ddbghelp=disabled",
+        "-Dbash-completion=disabled",
+        "-Dptp-helper=disabled"
+      ]
+    },
+    {
+      "name": "gst-plugins-base",
+      "sha256": "b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab",
+      "options": [
+        "-Dgl_api=opengl,gles2",
+        "-Dgl_platform=egl,glx",
+        "-Dgl-graphene=enabled",
+        "-Dgl-png=enabled",
+        "-Dgl-jpeg=enabled",
+        "-Dintrospection=enabled",
+        "-Dcdparanoia=disabled",
+        "-Dlibvisual=disabled",
+        "-Dtremor=disabled",
+        "-Dexamples=disabled"
+      ]
+    },
+    {
+      "name": "gst-plugins-good",
+      "sha256": "1d5b4eadb355abebc73007431040802697331f50800b301369dcdbe1435ecd80",
+      "options": [
+        "-Dv4l2-libv4l2=enabled",
+        "-Dv4l2-gudev=enabled",
+        "-Dexamples=disabled",
+        "-Daalib=disabled",
+        "-Djack=disabled",
+        "-Dlibcaca=disabled",
+        "-Ddv=disabled",
+        "-Ddv1394=disabled",
+        "-Dqt5=disabled",
+        "-Dqt6=disabled",
+        "-Dshout2=disabled",
+        "-Dtwolame=disabled",
+        "-Drpicamsrc=disabled",
+        "-Dximagesrc-navigation=disabled",
+        "-Damrnb=disabled",
+        "-Damrwbdec=disabled",
+        "-Dximagesrc=disabled"
+      ]
+    },
+    {
+      "name": "gst-plugins-bad",
+      "sha256": "d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae",
+      "options": [
+        "-Dauto_features=auto",
+        "-Daom=enabled",
+        "-Dbz2=enabled",
+        "-Dcurl=enabled",
+        "-Dfrei0r=enabled",
+        "-Dgl=enabled",
+        "-Dhls=enabled",
+        "-Dintrospection=enabled",
+        "-Dladspa=enabled",
+        "-Dopenal=enabled",
+        "-Dopus=enabled",
+        "-Dorc=enabled",
+        "-Drsvg=enabled",
+        "-Dsndfile=enabled",
+        "-Dva=enabled",
+        "-Dvulkan=enabled",
+        "-Dv4l2codecs=enabled",
+        "-Dwayland=enabled",
+        "-Dwebp=enabled",
+        "-Dsrtp=enabled",
+        "-Dsvtav1=enabled",
+        "-Dwildmidi=enabled"
+      ]
+    },
+    {
+      "name": "gst-plugins-ugly",
+      "sha256": "4805392d6f87d745642ffab4ff65cfbb8fb2b99f973400e3ecea4efb3642f3b0",
+      "options": [
+        "-Dauto_features=disabled",
+        "-Dgpl=disabled",
+        "-Dx264=disabled",
+        "-Dasfdemux=enabled",
+        "-Ddvdlpcmdec=enabled",
+        "-Ddvdsub=enabled",
+        "-Drealmedia=enabled"
+      ]
+    },
+    {
+      "name": "gst-libav",
+      "sha256": "0a1988dff6fee52a238544187c58a843091d054b2c93bcb559cb505153930153",
+      "options": [],
+      "patch_file": "patches/gstreamer-libav-codec-search.patch",
+      "patch_sha256": "a54770a27a18950de39241defec07c7e49247a88e3089d01062bfc8abe80e294"
+    }
+  ]
+}
