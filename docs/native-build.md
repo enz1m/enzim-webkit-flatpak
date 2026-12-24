@@ -26,7 +26,7 @@ engine-maintainer job; apps consume its resulting libraries.
 
 ## Private dependencies
 
-- `native/libsoup.json` pins libsoup 3.8.0 and the CONNECT hardening patch.
+- `native/libsoup.json` pins libsoup 3.8.2 and the CONNECT hardening patch.
   `tools/soup_runtime.py` downloads, verifies and builds this dependency in a
   chosen workspace. It retains source, patch, license and build provenance.
 - `native/flite.json` identifies unmodified Flite 2.2 and its source/license.

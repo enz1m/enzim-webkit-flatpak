@@ -1,10 +1,10 @@
 {
-  "version": "3.8.0",
-  "commit": "df94fbefb7ac57e9d38fb9f55c8c9ad7fcf44d3b",
-  "url": "https://codeload.github.com/GNOME/libsoup/tar.gz/df94fbefb7ac57e9d38fb9f55c8c9ad7fcf44d3b",
-  "sha256": "ca2a716d624d5271368014e911d2eafb69ba4010c7674d87e81cfb032df48c05",
-  "archive_bytes": 1984458,
-  "library": "libsoup-3.0.so.0.8.0",
+  "version": "3.8.2",
+  "commit": "27fa5759121a68889bc39f598caff3754849ae7a",
+  "url": "https://codeload.github.com/GNOME/libsoup/tar.gz/27fa5759121a68889bc39f598caff3754849ae7a",
+  "sha256": "2ad560cae0fd4d0cb69abbeef06877236ba4cb7b6b1811dafadf56d7fd24c55d",
+  "archive_bytes": 1999099,
+  "library": "libsoup-3.0.so.0.8.2",
   "patch_sha256": "d844ffbba2e9a1fd1e1990f7a23cb256fe0f4da935cc7cea995e59da3a70b341",
   "patched_connection_sha256": "ac2438797bbc10a6b9c3a96e0d3fef80dc04a9b85492e6feee21a43e30c7f421"
 }
