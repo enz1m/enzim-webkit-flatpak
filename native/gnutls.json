@@ -1,0 +1,22 @@
+{
+  "version": "3.8.14",
+  "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz",
+  "sha256": "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a",
+  "options": ["--with-default-trust-store-pkcs11=pkcs11:"],
+  "leancrypto": {
+    "version": "1.9.1",
+    "url": "https://github.com/smuellerDD/leancrypto/archive/refs/tags/v1.9.1.tar.gz",
+    "sha256": "c3fe73e0e164d69e8c88c64b1649513f8e4f41c2f541614a9c4298f6368aa194",
+    "disabled": [
+      "aes_block", "aes_cbc", "aes_ctr", "aes_gcm", "aes_kw", "aes_xts", "apps", "ascon", "ascon_keccak",
+      "bike_1", "bike_3", "bike_5", "chacha20", "chacha20_drng", "chacha20poly1305", "cshake_drng",
+      "dilithium_ed25519", "dilithium_ed448", "drbg_ctr", "drbg_hash", "drbg_hmac", "ed25519", "ed448",
+      "hash_crypt", "hkdf", "hmac", "hotp", "hqc_128", "hqc_192", "hqc_256", "kdf_ctr", "kdf_dpi", "kdf_fb",
+      "kmac_drng", "kyber_512", "kyber_x25519", "kyber_x448", "pbkdf2", "pkcs7_generator", "pkcs7_parser",
+      "pkcs8_generator", "pkcs8_parser", "sha2-256", "sntrup_1013", "sntrup_1277", "sntrup_761", "sntrup_857",
+      "sntrup_953", "sphincs_keygen", "sphincs_shake_128f", "sphincs_shake_128s", "sphincs_shake_192f",
+      "sphincs_shake_192s", "sphincs_shake_256f", "sphincs_shake_256s", "sphincs_siggen", "sphincs_sigver",
+      "tests", "totp", "x25519", "x448", "x509_csr_generator", "x509_csr_parser", "x509_generator", "x509_parser"
+    ]
+  }
+}

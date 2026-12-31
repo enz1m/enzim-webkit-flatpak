@@ -13,6 +13,7 @@ import stat
 import subprocess
 from urllib.parse import urlparse
 
+import gnutls_runtime
 import gstreamer_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,15 +97,15 @@ def sdk_run(command, *access, runtime='org.freedesktop.Sdk'):
                     '-c', command[0], 'sh', *command[1:]], capture_output=True, text=True, timeout=90)
 
 
-def add_dependencies(platform, access, gstreamer):
-    # The runtime ships this GStreamer instead of the base's, so check against it.
-    libraries = f'{platform}/lib:{gstreamer}/usr/{gstreamer_runtime.LIBDIR}'
+def add_dependencies(platform, access, gstreamer, gnutls):
+    # The runtime ships these libraries instead of the base's, so check against them.
+    libraries = ':'.join([f'{platform}/lib', *(f'{built}/usr/{gstreamer_runtime.LIBDIR}' for built in (gstreamer, gnutls))])
     seeds = [platform / 'lib/libWPEWebKit-2.0.so.1', platform / 'lib/libWPEInjectedBundle.so',
              *sorted((platform / 'libexec').iterdir())]
     seeds.extend(sorted((platform / 'lib/gstreamer-1.0').glob('libgst*.so')))
     added = []
     for _ in range(12):
-        result = sdk_run(['libraries=$1; shift; LD_LIBRARY_PATH="$libraries" ldd -r "$@" 2>&1', libraries, *map(str, seeds)], access, gstreamer,
+        result = sdk_run(['libraries=$1; shift; LD_LIBRARY_PATH="$libraries" ldd -r "$@" 2>&1', libraries, *map(str, seeds)], access, gstreamer, gnutls,
                          runtime='org.freedesktop.Platform')
         missing = set(re.findall(r'^\s*(\S+)\s+=> not found', result.stdout, re.M))
         if not missing:
@@ -141,7 +142,7 @@ def pin_driver_extensions(metadata):
             metadata[section]['version'] = BASE_VERSION
 
 
-def compose_base(output, kind, engine, headers, gstreamer):
+def compose_base(output, kind, engine, headers, gstreamer, gnutls):
     parent = 'org.freedesktop.' + ('Platform' if kind == 'platform' else 'Sdk')
     identity = PLATFORM if kind == 'platform' else SDK
     location = Path(subprocess.check_output(['flatpak', 'info', '--show-location', parent + '//' + BASE_VERSION], text=True).strip())
@@ -157,6 +158,7 @@ def compose_base(output, kind, engine, headers, gstreamer):
     local.mkdir(exist_ok=True)
     execute(['cp', '-a', '--reflink=auto', str(engine) + '/.', local])
     (local / 'libexec/wpe-webkit-2.0').symlink_to('.')
+    tls = gnutls_runtime.replace(directory / 'usr', gnutls)
     if kind == 'sdk':
         execute(['cp', '-a', '--reflink=auto', str(headers) + '/.', local])
     metadata = configparser.ConfigParser(interpolation=None)
@@ -172,7 +174,8 @@ def compose_base(output, kind, engine, headers, gstreamer):
     pin_driver_extensions(metadata)
     with (directory / 'metadata').open('w') as f:
         metadata.write(f)
-    return {'ref': parent + '/x86_64/' + BASE_VERSION, 'commit': base_commit, 'gstreamer_files': media}
+    return {'ref': parent + '/x86_64/' + BASE_VERSION, 'commit': base_commit, 'gstreamer_files': media,
+            'gnutls_files': tls}
 
 
 def prepare(args):
@@ -185,6 +188,8 @@ def prepare(args):
     manifest = verify_native(source, args.source_pin.resolve())
     gstreamer = args.gstreamer.resolve()
     gstreamer_runtime.verify(gstreamer)
+    gnutls = args.gnutls.resolve()
+    gnutls_runtime.verify(gnutls)
     if output.exists():
         raise ValueError('output already exists; select a fresh output directory')
     output.mkdir(parents=True)
@@ -195,7 +200,7 @@ def prepare(args):
     for name in ['lib', 'libexec', 'share', 'licenses']:
         if (source / name).is_dir():
             copy_directory(source / name, platform / name)
-    dependencies = add_dependencies(platform, output, gstreamer)
+    dependencies = add_dependencies(platform, output, gstreamer, gnutls)
     sysroot = output / 'sysroot'
     execute(['cmake', '--install', args.webkit_build.resolve(), '--component', 'Development'],
             env=dict(os.environ, DESTDIR=str(sysroot)), stdout=subprocess.DEVNULL)
@@ -238,13 +243,14 @@ def prepare(args):
     (platform / 'NOTICE.md').write_text('WebKit and native dependencies retain their upstream licenses.\nSee licenses/ and the source references in runtime-manifest.json.\n')
     inventory(platform)
     inventory(sdk)
-    bases = {kind: compose_base(output, kind, platform, sdk, gstreamer) for kind in ['platform', 'sdk']}
+    bases = {kind: compose_base(output, kind, platform, sdk, gstreamer, gnutls) for kind in ['platform', 'sdk']}
     details = {'schema': 1, 'abi': 1, 'version': args.version, 'branch': BRANCH, 'architecture': 'x86_64',
                'base_runtime': 'org.freedesktop.Platform//' + BASE_VERSION, 'cpu': cpu,
                'native_source_commit': manifest['source']['source_commit'],
                'pgo': '-fprofile-use=' in flags, 'lto': manifest.get('build_options', {}).get('LTO_MODE'),
                'source_repository': args.source_repository, 'source_commit': args.source_commit,
-               'private_dependencies': dependencies, 'gstreamer': gstreamer_runtime.PIN, 'bases': bases,
+               'private_dependencies': dependencies, 'gstreamer': gstreamer_runtime.PIN,
+               'gnutls': gnutls_runtime.PIN, 'bases': bases,
                'metadata': {kind: digest(output / kind / 'metadata') for kind in ['platform', 'sdk']},
                'platform_files': inventory(output / 'platform/usr', check_links=False),
                'sdk_files': inventory(output / 'sdk/usr', check_links=False)}
@@ -306,6 +312,7 @@ def main():
     prep.add_argument('--native-runtime', type=Path, required=True)
     prep.add_argument('--source-pin', type=Path, required=True)
     prep.add_argument('--gstreamer', type=Path, required=True, help='output of gstreamer_runtime.py')
+    prep.add_argument('--gnutls', type=Path, required=True, help='output of gnutls_runtime.py')
     prep.add_argument('--webkit-build', type=Path, required=True)
     prep.add_argument('--output', type=Path, required=True)
     prep.add_argument('--version', required=True)

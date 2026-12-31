@@ -40,6 +40,18 @@ python3 tools/gstreamer_runtime.py --archives artifacts/archives \
   --workspace artifacts/gstreamer-build --output artifacts/gstreamer
 ```
 
+- `native/gnutls.json` pins GnuTLS and leancrypto. The base's GnuTLS lacks the
+  hybrid ML-KEM key exchange, so the runtime ships this build in its place.
+  leancrypto is linked in statically, with only what GnuTLS calls. An application
+  has to ask for the key exchange; without that, connections stay as they were.
+  Run `tools/gnutls_runtime.py` and pass its output to `tools/runtime.py prepare
+  --gnutls`. See [Updating GnuTLS](#updating-gnutls):
+
+```sh
+python3 tools/gnutls_runtime.py --archives artifacts/archives \
+  --workspace artifacts/gnutls-build --output artifacts/gnutls
+```
+
 - `native/flite.json` identifies unmodified Flite 2.2 and its source/license.
   Supply its built libraries when collecting native runtime dependencies.
 - `native/gstreamer-playback.json` identifies GStreamer 1.28.10 and the retained
@@ -104,3 +116,33 @@ The retained native fixtures cover readiness, Fontconfig enumeration, text
 measurement caching and GStreamer pad lifetime. They are native-maintainer checks,
 not Cargo application tests. Optional experimental engine candidates and local
 benchmark captures are not release inputs.
+
+## Updating GnuTLS
+
+The runtime does not receive the base's GnuTLS fixes while it ships its own
+build. Compare the pin with the newest releases before each runtime release, and
+subscribe to both feeds for the time between:
+
+- GnuTLS: [release tags](https://gitlab.com/gnutls/gnutls/-/tags?format=atom),
+  [security advisories](https://www.gnutls.org/security-new.html) and the
+  [announcement list](https://lists.gnutls.org/mailman/listinfo/gnutls-help).
+- leancrypto: [releases](https://github.com/smuellerDD/leancrypto/releases.atom).
+
+For a new release:
+
+1. Read its notes. Stay on the `libgnutls.so.30` ABI and on release versions.
+2. Download the archive and its signature, and verify the signature with the
+   [maintainers' keyring](https://www.gnutls.org/gnutls-release-keyring.gpg).
+3. Change `version`, `url` and `sha256` in `native/gnutls.json`.
+4. Run `tools/gnutls_runtime.py`, then prepare, verify and publish a runtime.
+   Applications need no rebuild.
+
+`tools/runtime.py prepare` refuses a base with a newer GnuTLS than the pin. When
+that happens, or at any base update, check whether the base supports the group:
+
+```sh
+flatpak run --command=gnutls-cli org.freedesktop.Sdk//26.08 --list | grep MLKEM
+```
+
+If it does, remove `native/gnutls.json`, `tools/gnutls_runtime.py` and the
+`--gnutls` argument. Applications keep working unchanged.

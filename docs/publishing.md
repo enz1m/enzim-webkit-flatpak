@@ -34,6 +34,7 @@ are recorded in the external `runtime-manifest.json` release receipt.
 python3 tools/runtime.py prepare \
   --native-runtime /path/to/qualified-native-package \
   --source-pin /path/to/matching-source-pin.json \
+  --gstreamer artifacts/gstreamer --gnutls artifacts/gnutls \
   --webkit-build /path/to/matching-webkit-build \
   --version 0.1.0-alpha.2 \
   --source-repository https://github.com/OWNER/WEBKIT-FORK \
@@ -48,6 +49,19 @@ Platform. A libc/graphics ABI mismatch is rejected rather than copying host core
 libraries. Development headers are installed with `DESTDIR`; no host installation
 is changed. The receipt covers file contents, modes, symlink targets and runtime
 metadata. Retain it alongside the release, not inside the Git source repository.
+
+## Security releases of private dependencies
+
+The runtime ships its own GnuTLS and leancrypto, so their fixes do not arrive
+with the base. The release coordinator checks both for security releases:
+
+- before every runtime build, and
+- at least once a week between builds, together with the weekly check of the
+  server's packages.
+
+[Updating GnuTLS](native-build.md#updating-gnutls) lists the feeds and the steps.
+A serious fix is published within 48 hours as a runtime of its own, without
+waiting for an engine release. Applications need no rebuild.
 
 ## Local qualification
 

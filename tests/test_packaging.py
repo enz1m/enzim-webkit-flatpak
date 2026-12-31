@@ -20,6 +20,7 @@ def module(name, filename):
 
 runtime = module('runtime', 'runtime.py')
 gstreamer_runtime = runtime.gstreamer_runtime
+gnutls_runtime = runtime.gnutls_runtime
 source_runtime = module('source_runtime', 'source_runtime.py')
 installer = module('installer', 'install-app.py')
 
@@ -95,6 +96,32 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(metadata['Extension org.freedesktop.Platform.amd']['version'], runtime.BASE_VERSION)
         self.assertNotIn('version', metadata['Extension org.freedesktop.Platform.GL'])
         self.assertFalse(metadata.has_section('Extension org.freedesktop.Platform.VAAPI.nvidia'))
+
+    def test_gnutls_replaces_only_an_older_base_copy(self):
+        def tree(root, version, symlink):
+            libraries = root / 'lib/x86_64-linux-gnu'
+            libraries.mkdir(parents=True)
+            (libraries / symlink).write_bytes(b'\0' + version.encode() + b'\0')
+            (libraries / 'libgnutls.so.30').symlink_to(symlink)
+
+        pin = gnutls_runtime.PIN['version']
+        built = self.root / 'built'
+        tree(built / 'usr', pin, 'libgnutls.so.30.41.2')
+        (built / 'licenses').mkdir()
+        (built / 'licenses/COPYING').write_text('license')
+        (built / 'usr/include').mkdir()
+        (built / 'usr/include/gnutls.h').write_text('header')
+        older, newer = self.root / 'older', self.root / 'newer'
+        tree(older, '3.8.1', 'libgnutls.so.30.41.1')
+        tree(newer, '3.99.0', 'libgnutls.so.30.42.0')
+        gnutls_runtime.replace(older, built)
+        libraries = older / gnutls_runtime.LIBDIR
+        self.assertEqual({p.name for p in libraries.iterdir()}, {'libgnutls.so.30', 'libgnutls.so.30.41.2'})
+        self.assertIn(pin.encode(), (libraries / 'libgnutls.so.30').read_bytes())
+        self.assertFalse((older / 'include').exists())
+        self.assertTrue((older / 'local/licenses/gnutls/COPYING').is_file())
+        with self.assertRaisesRegex(ValueError, 'newer GnuTLS'):
+            gnutls_runtime.replace(newer, built)
 
     def test_newer_gstreamer_replaces_only_what_the_base_ships(self):
         with tempfile.TemporaryDirectory() as temporary:
