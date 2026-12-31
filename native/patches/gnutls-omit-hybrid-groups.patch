@@ -1,0 +1,109 @@
+diff --git a/lib/ext/key_share.c b/lib/ext/key_share.c
+--- a/lib/ext/key_share.c
++++ b/lib/ext/key_share.c
+@@ -1116,6 +1116,10 @@ static int key_share_send_params(gnutls_
+ 				group = session->internals.priorities->groups
+ 						.entry[i];
+ 
++				if (!_gnutls_session_supports_group(session,
++								    group))
++					continue;
++
+ 				for (j = 0; j < generated; j++) {
+ 					if (pk_types_overlap(
+ 						    group,
+diff --git a/lib/ext/supported_groups.c b/lib/ext/supported_groups.c
+--- a/lib/ext/supported_groups.c
++++ b/lib/ext/supported_groups.c
+@@ -280,13 +280,16 @@ static int client_send_params(gnutls_ses
+ 
+ 	size_t spos = extdata->length;
+ 
+-	int ret = _gnutls_buffer_append_uint16(extdata, groups->size * 2);
++	int ret = _gnutls_buffer_append_uint16(extdata, 0);
+ 	if (ret < 0)
+ 		return gnutls_assert_val(ret);
+ 
+ 	for (size_t i = 0; i < groups->size; i++) {
+ 		const gnutls_group_entry_st *group = groups->entry[i];
+ 
++		if (!_gnutls_session_supports_group(session, group))
++			continue;
++
+ 		_gnutls_handshake_log("EXT[%p]: Sent group %s (0x%x)\n",
+ 				      session, group->name, group->tls_id);
+ 
+@@ -295,6 +298,8 @@ static int client_send_params(gnutls_ses
+ 			return gnutls_assert_val(ret);
+ 	}
+ 
++	_gnutls_write_uint16(extdata->length - spos - 2, &extdata->data[spos]);
++
+ 	return extdata->length - spos;
+ }
+ 
+@@ -317,6 +322,9 @@ static int _gnutls_supported_groups_send
+ bool _gnutls_session_supports_group(gnutls_session_t session,
+ 				    const gnutls_group_entry_st *group)
+ {
++	if (session->internals.omit_hybrid_groups && IS_GROUP_HYBRID(group))
++		return false;
++
+ 	return find_group(&session->internals.priorities->groups, group) !=
+ 	       NOT_FOUND;
+ }
+diff --git a/lib/gnutls_int.h b/lib/gnutls_int.h
+--- a/lib/gnutls_int.h
++++ b/lib/gnutls_int.h
+@@ -1642,6 +1642,9 @@ typedef struct {
+ 	extensions_t client_hello_exts[MAX_EXT_TYPES];
+ 	bool client_hello_exts_set;
+ 
++	/* Set for the session's lifetime from the thread that created it. */
++	bool omit_hybrid_groups;
++
+ 	/* If you add anything here, check _gnutls_handshake_internal_state_clear().
+ 	 */
+ } internals_st;
+diff --git a/lib/libgnutls.map b/lib/libgnutls.map
+--- a/lib/libgnutls.map
++++ b/lib/libgnutls.map
+@@ -1522,6 +1522,8 @@ GNUTLS_FIPS140_3_4 {
+ 
+ GNUTLS_PRIVATE_3_4 {
+   global:
++	# Lets a client repeat an unanswered handshake with a smaller hello:
++	_gnutls_omit_hybrid_groups;
+ 	# Internal symbols needed by libgnutls-dane:
+ 	_gnutls_buffer_init;
+ 	_gnutls_buffer_append_str;
+diff --git a/lib/state.c b/lib/state.c
+--- a/lib/state.c
++++ b/lib/state.c
+@@ -545,6 +545,18 @@ void _gnutls_handshake_internal_state_cl
+ 	session->internals.session_ticket_renew = 0;
+ }
+ 
++static _Thread_local bool omit_hybrid_groups;
++
++void _gnutls_omit_hybrid_groups(unsigned int omit);
++
++/* While set, sessions that this thread creates do not offer hybrid groups.
++ * Their key shares make the client hello larger than one packet.
++ */
++void _gnutls_omit_hybrid_groups(unsigned int omit)
++{
++	omit_hybrid_groups = omit;
++}
++
+ /**
+  * gnutls_init:
+  * @session: is a pointer to a #gnutls_session_t type.
+@@ -611,6 +623,7 @@ int gnutls_init(gnutls_session_t *sessio
+ 
+ 	(*session)->security_parameters.entity =
+ 		(flags & GNUTLS_SERVER ? GNUTLS_SERVER : GNUTLS_CLIENT);
++	(*session)->internals.omit_hybrid_groups = omit_hybrid_groups;
+ 
+ 	/* the default certificate type for TLS */
+ 	(*session)->security_parameters.client_ctype = DEFAULT_CERT_TYPE;

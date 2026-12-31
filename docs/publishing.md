@@ -63,6 +63,21 @@ with the base. The release coordinator checks both for security releases:
 A serious fix is published within 48 hours as a runtime of its own, without
 waiting for an engine release. Applications need no rebuild.
 
+## Checks on the finished runtime
+
+Install the prepared runtime and an application that offers ML-KEM from a local
+repository, and check before publishing:
+
+- The network process has exactly one GnuTLS loaded, the runtime's own. With a
+  page open, `sort -u` over the `libgnutls` paths in `/proc/PID/maps` of
+  `WPENetworkProcess` shows one file. With a second copy, repeated connections
+  could stop working.
+- `sha256sum /usr/local/lib/libsoup-3.0.so.0` inside the application equals
+  `libsoup.library_sha256` in `runtime-manifest.json`.
+- Inside the application, a page opens from a server that ignores first messages
+  larger than one packet: after about 5 seconds the first time, at once the
+  second time.
+
 ## Local qualification
 
 Build the companion SDK's `flatpak_probe` example inside the matching shared SDK:

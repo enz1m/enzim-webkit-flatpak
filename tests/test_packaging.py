@@ -123,6 +123,17 @@ class PackagingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'newer GnuTLS'):
             gnutls_runtime.replace(newer, built)
 
+    def test_native_package_needs_the_pinned_libsoup(self):
+        receipt = {'pin': runtime.soup_runtime.PIN, 'library_sha256': 'a' * 64}
+        files = {'lib/libsoup-3.0.so.0': {'sha256': 'a' * 64}}
+        self.assertEqual(runtime.verify_network({'files': files, 'libsoup': receipt}), receipt)
+        older = dict(receipt, pin=dict(receipt['pin'], patches=receipt['pin']['patches'][:1]))
+        for manifest in ({'files': files}, {'files': files, 'libsoup': older}):
+            with self.assertRaisesRegex(ValueError, 'current pin'):
+                runtime.verify_network(manifest)
+        with self.assertRaisesRegex(ValueError, 'differs from its build receipt'):
+            runtime.verify_network({'files': {'lib/libsoup-3.0.so.0': {'sha256': 'b' * 64}}, 'libsoup': receipt})
+
     def test_newer_gstreamer_replaces_only_what_the_base_ships(self):
         with tempfile.TemporaryDirectory() as temporary:
             usr, built = Path(temporary) / 'base', Path(temporary) / 'built'

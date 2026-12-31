@@ -15,7 +15,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 PIN = json.loads((ROOT / "native/libsoup.json").read_text())
-PATCH = ROOT / "native/patches/libsoup-connect-http2.patch"
+PATCHES = [ROOT / "native" / patch["file"] for patch in PIN["patches"]]
 
 
 def digest(path):
@@ -24,7 +24,7 @@ def digest(path):
 
 
 def prepare(directory):
-    if digest(PATCH) != PIN["patch_sha256"]:
+    if [digest(path) for path in PATCHES] != [patch["sha256"] for patch in PIN["patches"]]:
         raise ValueError("network patch disagrees with the pin")
     if shutil.disk_usage(directory).free < PIN["archive_bytes"]:
         raise ValueError("not enough free space for the pinned network source")
@@ -48,10 +48,9 @@ def prepare(directory):
             raise ValueError("not enough free space to extract the network source")
         packed.extractall(destination, filter="data")
     source = destination / f"libsoup-{PIN['commit']}"
-    subprocess.run(["/usr/bin/patch", "-p1", "--batch", "--fuzz=0", "--input", str(PATCH)], cwd=source, check=True, timeout=15)
-    if digest(source / "libsoup/soup-connection.c") != PIN["patched_connection_sha256"]:
-        raise ValueError("network patch did not produce the pinned source")
-    shutil.copyfile(PATCH, destination / PATCH.name)
+    for path in PATCHES:
+        subprocess.run(["/usr/bin/patch", "-p1", "--batch", "--fuzz=0", "--input", str(path)], cwd=source, check=True, timeout=15)
+        shutil.copyfile(path, destination / path.name)
     environment = dict(os.environ, CC="cc", CXX="c++")
     build = destination / "build"
     subprocess.run(["meson", "setup", str(build), str(source), "--buildtype=release", "--wrap-mode=nofallback",

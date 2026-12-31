@@ -14,6 +14,7 @@ import subprocess
 from urllib.parse import urlparse
 
 import gnutls_runtime
+import soup_runtime
 import gstreamer_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +75,17 @@ def verify_native(directory, pin_path):
             if (path.is_file() or path.is_symlink()) and str(path.relative_to(directory)) not in manifest['files']:
                 raise ValueError('unverified native package file: ' + str(path.relative_to(directory)))
     return manifest
+
+
+def verify_network(manifest):
+    """Refuse a native package whose libsoup is not the build that native/libsoup.json pins."""
+    receipt = manifest.get('libsoup') or {}
+    if receipt.get('pin') != soup_runtime.PIN:
+        raise ValueError('native package has no libsoup built from the current pin; run tools/soup_runtime.py and package it again')
+    library = manifest['files'].get('lib/libsoup-3.0.so.0', {}).get('sha256')
+    if not library or library != receipt.get('library_sha256'):
+        raise ValueError('the libsoup in the native package differs from its build receipt')
+    return receipt
 
 
 def inventory(directory, check_links=True):
@@ -186,6 +198,7 @@ def prepare(args):
     source = args.native_runtime.resolve()
     output = args.output.resolve()
     manifest = verify_native(source, args.source_pin.resolve())
+    libsoup = verify_network(manifest)
     gstreamer = args.gstreamer.resolve()
     gstreamer_runtime.verify(gstreamer)
     gnutls = args.gnutls.resolve()
@@ -250,7 +263,7 @@ def prepare(args):
                'pgo': '-fprofile-use=' in flags, 'lto': manifest.get('build_options', {}).get('LTO_MODE'),
                'source_repository': args.source_repository, 'source_commit': args.source_commit,
                'private_dependencies': dependencies, 'gstreamer': gstreamer_runtime.PIN,
-               'gnutls': gnutls_runtime.PIN, 'bases': bases,
+               'gnutls': gnutls_runtime.PIN, 'libsoup': libsoup, 'bases': bases,
                'metadata': {kind: digest(output / kind / 'metadata') for kind in ['platform', 'sdk']},
                'platform_files': inventory(output / 'platform/usr', check_links=False),
                'sdk_files': inventory(output / 'sdk/usr', check_links=False)}

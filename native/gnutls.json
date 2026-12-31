@@ -2,6 +2,8 @@
   "version": "3.8.14",
   "url": "https://www.gnupg.org/ftp/gcrypt/gnutls/v3.8/gnutls-3.8.14.tar.xz",
   "sha256": "7e2d258071f5db9620aa7ff34259331d004f7beafa3eb18560cfaf60acfbf02a",
+  "patch_file": "patches/gnutls-omit-hybrid-groups.patch",
+  "patch_sha256": "f89ee603b954cc20a91d07c8c439a8c4660e836cdd7fbf64daef3340d061bdef",
   "options": ["--with-default-trust-store-pkcs11=pkcs11:"],
   "leancrypto": {
     "version": "1.9.1",

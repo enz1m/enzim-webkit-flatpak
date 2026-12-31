@@ -145,6 +145,7 @@ def playback_target(manifest):
 
 def notice(pin, repository):
     soup = json.loads((ROOT / "native/libsoup.json").read_text())
+    patches = " and ".join(f"`source-{patch['file']}`" for patch in soup["patches"])
     flite = json.loads((ROOT / "native/flite.json").read_text())
     return f"""# Native runtime source and licenses
 
@@ -158,7 +159,7 @@ The qualified original build commit, when used, is recorded in
 builds of this engine selection.
 
 libsoup {soup['version']}: {soup['url']}, commit `{soup['commit']}` plus
-`source-patches/libsoup-connect-http2.patch` (LGPL-2.0-or-later).
+{patches} (LGPL-2.0-or-later).
 Flite {flite['version']}: {flite['url']}, commit `{flite['commit']}` (BSD-like).
 Dependency recipes and patches are in the enzim-webkit-flatpak repository at
 commit `{repository}`. Compiler flags and packaged file hashes are recorded in
@@ -252,8 +253,11 @@ def prepare(arguments):
         shutil.copy2(build / "bin" / name, directory / "libexec" / name)
     libraries = [build / "lib/libWPEWebKit-2.0.so", build / "lib/libWPEWebKit-2.0.so.1",
                  build / "lib/libWPEInjectedBundle.so"]
+    network = {}
     for dependency in arguments.dependency_directory:
         libraries.extend(sorted(dependency.resolve().glob("*.so*")))
+        if (dependency / "libsoup-3.0.so.0").exists():
+            network = json.loads((dependency.resolve().parent / "provenance.json").read_text())
     for library in libraries:
         target = library.resolve(strict=True)
         installed = directory / "lib" / target.name
@@ -281,6 +285,7 @@ def prepare(arguments):
         "inspector_resources": DATADIR,
         "relative_relocations": "RELR-glibc-2.36" if packed else "RELA",
         "build_options": build_options(cache),
+        "libsoup": network,
         "sandbox": "built-in WebKit bubblewrap; private mount provides the compiled helper paths",
         "licenses": {"notice": "NOTICE.md", "repository_revision": repository},
         **({"gstreamer_playback_target": playback_location} if playback_location else {}),

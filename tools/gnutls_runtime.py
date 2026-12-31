@@ -59,6 +59,11 @@ def build(workspace, archives, jobs):
         with tarfile.open(fetch(module, archives)) as packed:
             packed.extractall(workspace, filter='data')
         (workspace / f"{name}-{module['version']}").rename(workspace / name)
+    if PIN.get('patch_file'):
+        patch = ROOT / 'native' / PIN['patch_file']
+        if digest(patch) != PIN['patch_sha256']:
+            raise ValueError('GnuTLS patch differs from its pin')
+        subprocess.run(['/usr/bin/patch', '-p1', '--batch', '--fuzz=0', '--input', str(patch)], cwd=workspace / 'gnutls', check=True)
     options = ' '.join(f'-D{name}=disabled' for name in PIN['leancrypto']['disabled'])
     subprocess.run(['flatpak', 'run', '--no-documents-portal', '--unshare=network', '--filesystem=' + str(workspace),
                     '--env=CFLAGS=' + CFLAGS, '--env=LDFLAGS=-Wl,-z,relro,-z,now -Wl,--as-needed',

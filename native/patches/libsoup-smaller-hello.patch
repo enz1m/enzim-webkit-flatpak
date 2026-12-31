@@ -1,0 +1,391 @@
+diff --git a/libsoup/soup-connection.c b/libsoup/soup-connection.c
+--- a/libsoup/soup-connection.c
++++ b/libsoup/soup-connection.c
+@@ -19,6 +19,7 @@
+ #include "soup-private-enum-types.h"
+ #include "soup-tls-interaction.h"
+ #include <gio/gnetworking.h>
++#include <dlfcn.h>
+ 
+ struct _SoupConnection {
+         GObject parent_instance;
+@@ -46,6 +47,14 @@ typedef struct {
+ 
+         GTlsCertificate *tls_client_cert;
+ 
++        GSource *answer_timeout_src;
++        guint64 sent_before_hello;
++        guint64 received_before_hello;
++        gboolean counted_before_hello;
++        gboolean smaller_hello;
++        gboolean wants_smaller_hello;
++        gboolean repeats_with_smaller_hello;
++
+ 	GCancellable *cancellable;
+         GThread *owner;
+ 
+@@ -97,6 +106,225 @@ static gboolean idle_timeout (gpointer c
+ #define HTTP2_INITIAL_WINDOW_SIZE (15 * 1024 * 1024) /* 15MB */
+ #define HTTP2_INITIAL_STREAM_WINDOW_SIZE (6 * 1024 * 1024) /* 6MB */
+ 
++/* A client hello with an ML-KEM key share is larger than one packet. Some
++ * servers and networks drop or reset a connection that starts that way, so an
++ * asynchronous tunnelled handshake that got no answer is repeated once without
++ * it. Synchronous and direct connections are not repeated.
++ *
++ * A host is remembered until the process ends once the smaller hello worked.
++ * When that happens for several hosts in a row, it is the network, and every
++ * host gets the smaller hello for a while.
++ */
++#define ONE_PACKET 1400
++#define ANSWER_TIMEOUT_SECONDS 5
++#define NETWORK_HOSTS 3
++#define NETWORK_SECONDS 600
++
++static GMutex smaller_hello_lock;
++static GHashTable *smaller_hello_hosts;
++static GHashTable *rescued_in_a_row;
++static gint64 smaller_hello_until;
++
++static char *
++smaller_hello_key (SoupConnectionPrivate *priv)
++{
++        if (!G_IS_NETWORK_ADDRESS (priv->remote_connectable))
++                return NULL;
++
++        return g_strdup_printf ("%s:%u",
++                                g_network_address_get_hostname (G_NETWORK_ADDRESS (priv->remote_connectable)),
++                                g_network_address_get_port (G_NETWORK_ADDRESS (priv->remote_connectable)));
++}
++
++static gboolean
++needs_smaller_hello (SoupConnectionPrivate *priv)
++{
++        char *key = smaller_hello_key (priv);
++        gboolean found;
++
++        g_mutex_lock (&smaller_hello_lock);
++        found = g_get_monotonic_time () < smaller_hello_until ||
++                (key && smaller_hello_hosts && g_hash_table_contains (smaller_hello_hosts, key));
++        g_mutex_unlock (&smaller_hello_lock);
++        g_free (key);
++
++        return found;
++}
++
++static void
++remember_rescued_host (SoupConnectionPrivate *priv)
++{
++        char *key = smaller_hello_key (priv);
++
++        if (!key)
++                return;
++
++        g_mutex_lock (&smaller_hello_lock);
++        if (!smaller_hello_hosts) {
++                smaller_hello_hosts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++                rescued_in_a_row = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
++        }
++        g_hash_table_add (rescued_in_a_row,
++                          g_strdup (g_network_address_get_hostname (G_NETWORK_ADDRESS (priv->remote_connectable))));
++        g_hash_table_add (smaller_hello_hosts, key);
++        if (g_hash_table_size (rescued_in_a_row) >= NETWORK_HOSTS) {
++                smaller_hello_until = g_get_monotonic_time () + NETWORK_SECONDS * G_TIME_SPAN_SECOND;
++                g_hash_table_remove_all (rescued_in_a_row);
++        }
++        g_mutex_unlock (&smaller_hello_lock);
++}
++
++static void
++forget_rescued_host (SoupConnectionPrivate *priv)
++{
++        char *key = smaller_hello_key (priv);
++
++        g_mutex_lock (&smaller_hello_lock);
++        if (key && smaller_hello_hosts)
++                g_hash_table_remove (smaller_hello_hosts, key);
++        g_mutex_unlock (&smaller_hello_lock);
++        g_free (key);
++}
++
++typedef void (*OmitHybridGroups) (unsigned int omit);
++
++/* GLib has no per-connection choice of key exchange. The private GnuTLS that
++ * ships with this library has one; any other has none and is never retried.
++ */
++static OmitHybridGroups
++omit_hybrid_groups (void)
++{
++        void *gnutls = dlopen ("libgnutls.so.30", RTLD_LAZY | RTLD_NOLOAD);
++        OmitHybridGroups omit = NULL;
++
++        if (gnutls) {
++                omit = (OmitHybridGroups) dlsym (gnutls, "_gnutls_omit_hybrid_groups");
++                dlclose (gnutls);
++        }
++
++        return omit;
++}
++
++static gboolean
++tcp_byte_counts (SoupConnection *conn,
++                 guint64        *sent,
++                 guint64        *received)
++{
++        GSocket *socket = soup_connection_get_socket (conn);
++        struct tcp_info info = { 0 };
++        socklen_t length = sizeof (info);
++
++        if (!socket ||
++            getsockopt (g_socket_get_fd (socket), IPPROTO_TCP, TCP_INFO, &info, &length) != 0 ||
++            length < G_STRUCT_OFFSET (struct tcp_info, tcpi_bytes_sent) + sizeof (info.tcpi_bytes_sent))
++                return FALSE;
++
++        *sent = info.tcpi_bytes_sent;
++        *received = info.tcpi_bytes_received;
++        return TRUE;
++}
++
++static gboolean
++large_hello_is_unanswered (SoupConnection *conn)
++{
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++        guint64 sent, received;
++
++        /* The kernel counts a close as one received byte. No TLS answer is that short. */
++        return priv->counted_before_hello &&
++                tcp_byte_counts (conn, &sent, &received) &&
++                sent - priv->sent_before_hello > ONE_PACKET &&
++                received - priv->received_before_hello <= 1;
++}
++
++static void
++stop_answer_timeout (SoupConnectionPrivate *priv)
++{
++        if (priv->answer_timeout_src) {
++                g_source_destroy (priv->answer_timeout_src);
++                g_clear_pointer (&priv->answer_timeout_src, g_source_unref);
++        }
++}
++
++static gboolean
++answer_timeout (gpointer user_data)
++{
++        SoupConnection *conn = user_data;
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++
++        /* Ends the handshake the same way as a server that closes the connection. */
++        if (large_hello_is_unanswered (conn))
++                g_socket_shutdown (soup_connection_get_socket (conn), TRUE, TRUE, NULL);
++
++        stop_answer_timeout (priv);
++        return G_SOURCE_REMOVE;
++}
++
++static void
++watch_for_answer (SoupConnection *conn)
++{
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++
++        if (priv->smaller_hello || !priv->counted_before_hello || !omit_hybrid_groups ())
++                return;
++
++        priv->answer_timeout_src = g_timeout_source_new_seconds (ANSWER_TIMEOUT_SECONDS);
++        g_source_set_callback (priv->answer_timeout_src, answer_timeout, conn, NULL);
++        g_source_attach (priv->answer_timeout_src, g_main_context_get_thread_default ());
++}
++
++static void
++tunnel_handshake_failed (SoupConnection *conn,
++                         const GError   *error)
++{
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++
++        if (g_error_matches (error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
++                return;
++
++        if (!priv->smaller_hello) {
++                priv->wants_smaller_hello = omit_hybrid_groups () && large_hello_is_unanswered (conn);
++        } else if (g_error_matches (error, G_TLS_ERROR, G_TLS_ERROR_BAD_CERTIFICATE)) {
++                /* The server answered; only its certificate was refused. */
++                if (priv->repeats_with_smaller_hello)
++                        remember_rescued_host (priv);
++        } else if (!g_tls_connection_get_peer_certificate (G_TLS_CONNECTION (priv->connection))) {
++                /* It no longer helps, or the server now insists on ML-KEM. */
++                forget_rescued_host (priv);
++        }
++}
++
++static void
++tunnel_handshake_succeeded (SoupConnectionPrivate *priv)
++{
++        if (priv->repeats_with_smaller_hello)
++                remember_rescued_host (priv);
++        else if (!priv->smaller_hello) {
++                g_mutex_lock (&smaller_hello_lock);
++                if (rescued_in_a_row)
++                        g_hash_table_remove_all (rescued_in_a_row);
++                g_mutex_unlock (&smaller_hello_lock);
++        }
++}
++
++/* Whether the handshake failed in a way that a smaller hello may avoid. */
++gboolean
++soup_connection_wants_smaller_hello (SoupConnection *conn)
++{
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++
++        return priv->wants_smaller_hello;
++}
++
++/* For the new connection that repeats such a handshake. */
++void
++soup_connection_repeat_with_smaller_hello (SoupConnection *conn)
++{
++        SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
++
++        priv->repeats_with_smaller_hello = TRUE;
++}
++
+ static void
+ soup_connection_init (SoupConnection *conn)
+ {
+@@ -148,6 +376,7 @@ soup_connection_dispose (GObject *object
+                 g_source_destroy (priv->idle_timeout_src);
+                 g_clear_pointer (&priv->idle_timeout_src, g_source_unref);
+         }
++        stop_answer_timeout (priv);
+ 
+ 	G_OBJECT_CLASS (soup_connection_parent_class)->dispose (object);
+ }
+@@ -611,6 +840,7 @@ new_tls_connection (SoupConnection    *c
+         SoupConnectionPrivate *priv = soup_connection_get_instance_private (conn);
+         GTlsClientConnection *tls_connection;
+         GTlsInteraction *tls_interaction;
++        OmitHybridGroups omit_hybrid = NULL;
+         GPtrArray *advertised_protocols = g_ptr_array_sized_new (4);
+ 
+         // https://www.iana.org/assignments/tls-extensiontype-values/tls-extensiontype-values.xhtml
+@@ -634,6 +864,16 @@ new_tls_connection (SoupConnection    *c
+         g_ptr_array_add (advertised_protocols, NULL);
+ 
+         tls_interaction = priv->socket_props->tls_interaction ? g_object_ref (priv->socket_props->tls_interaction) : soup_tls_interaction_new (conn);
++        if (tunneled) {
++                priv->counted_before_hello = tcp_byte_counts (conn, &priv->sent_before_hello,
++                                                              &priv->received_before_hello);
++                priv->smaller_hello = priv->repeats_with_smaller_hello || needs_smaller_hello (priv);
++                if (priv->smaller_hello)
++                        omit_hybrid = omit_hybrid_groups ();
++        }
++
++        if (omit_hybrid)
++                omit_hybrid (TRUE);
+         tls_connection = g_initable_new (g_tls_backend_get_client_connection_type (g_tls_backend_get_default ()),
+                                          priv->cancellable, error,
+                                          "base-io-stream", connection,
+@@ -643,6 +883,9 @@ new_tls_connection (SoupConnection    *c
+                                          "advertised-protocols", advertised_protocols->pdata,
+                                          NULL);
+ 
++        if (omit_hybrid)
++                omit_hybrid (FALSE);
++
+         g_object_unref (tls_interaction);
+         g_ptr_array_unref (advertised_protocols);
+ 
+@@ -922,6 +1165,7 @@ tunnel_handshake_ready_cb (GTlsConnectio
+         GError *error = NULL;
+ 
+         g_clear_object (&priv->cancellable);
++        stop_answer_timeout (priv);
+ 
+         if (g_tls_connection_handshake_finish (tls_connection, result, &error)) {
+                 soup_connection_event (conn, G_SOCKET_CLIENT_TLS_HANDSHAKED, NULL);
+@@ -929,9 +1173,11 @@ tunnel_handshake_ready_cb (GTlsConnectio
+ 
+                 soup_connection_update_http_version (conn);
+                 soup_connection_create_io_data (conn);
++                tunnel_handshake_succeeded (priv);
+ 
+                 g_task_return_boolean (task, TRUE);
+         } else {
++                tunnel_handshake_failed (conn, error);
+                 g_task_return_error (task, error);
+         }
+         g_object_unref (task);
+@@ -970,6 +1216,7 @@ soup_connection_tunnel_handshake_async (
+ 
+         soup_connection_set_connection (conn, G_IO_STREAM (tls_connection));
+         soup_connection_event (conn, G_SOCKET_CLIENT_TLS_HANDSHAKING, NULL);
++        watch_for_answer (conn);
+         g_tls_connection_handshake_async (G_TLS_CONNECTION (priv->connection),
+                                           g_task_get_priority (task),
+                                           priv->cancellable,
+diff --git a/libsoup/soup-connection.h b/libsoup/soup-connection.h
+--- a/libsoup/soup-connection.h
++++ b/libsoup/soup-connection.h
+@@ -53,6 +53,8 @@ GIOStream      *soup_connection_steal_io
+ GUri           *soup_connection_get_proxy_uri  (SoupConnection   *conn);
+ gboolean        soup_connection_is_via_proxy   (SoupConnection   *conn);
+ gboolean        soup_connection_is_tunnelled   (SoupConnection   *conn);
++gboolean        soup_connection_wants_smaller_hello (SoupConnection *conn);
++void            soup_connection_repeat_with_smaller_hello (SoupConnection *conn);
+ 
+ SoupConnectionState soup_connection_get_state  (SoupConnection   *conn);
+ void            soup_connection_set_in_use     (SoupConnection   *conn,
+diff --git a/libsoup/soup-message-queue-item.h b/libsoup/soup-message-queue-item.h
+--- a/libsoup/soup-message-queue-item.h
++++ b/libsoup/soup-message-queue-item.h
+@@ -40,6 +40,7 @@ struct _SoupMessageQueueItem {
+         guint io_started   : 1;
+         guint async        : 1;
+         guint connect_only : 1;
++        guint smaller_hello : 1;
+         guint resend_count : 5;
+         int io_priority;
+ 
+diff --git a/libsoup/soup-session.c b/libsoup/soup-session.c
+--- a/libsoup/soup-session.c
++++ b/libsoup/soup-session.c
+@@ -1173,6 +1173,7 @@ soup_session_requeue_item (SoupSession
+ 		retval = FALSE;
+ 	} else {
+ 		item->resend_count++;
++		item->smaller_hello = FALSE;
+ 		item->state = SOUP_MESSAGE_REQUEUED;
+ 		retval = TRUE;
+ 	}
+@@ -1574,10 +1575,21 @@ tunnel_complete (SoupMessageQueueItem *t
+ 	if (!SOUP_STATUS_IS_SUCCESSFUL (status) || item->error) {
+                 SoupConnection *conn = soup_message_get_connection (item->msg);
+ 
++                /* Nothing of the request has been sent before the handshake completes. */
++                if (item->state == SOUP_MESSAGE_READY && !item->smaller_hello &&
++                    !g_cancellable_is_cancelled (item->cancellable) &&
++                    soup_connection_wants_smaller_hello (conn)) {
++                        item->smaller_hello = TRUE;
++                        g_clear_error (&item->error);
++                        error = NULL;
++                        item->state = SOUP_MESSAGE_STARTING;
++                }
++
+ 		soup_connection_disconnect (conn);
+                 g_object_unref (conn);
+                 soup_message_set_connection (item->msg, NULL);
+-		if (!error && soup_message_get_status (item->msg) == SOUP_STATUS_NONE)
++		if (!error && item->state != SOUP_MESSAGE_STARTING &&
++		    soup_message_get_status (item->msg) == SOUP_STATUS_NONE)
+ 			soup_message_set_status (item->msg, status, NULL);
+ 	}
+ 
+@@ -1775,6 +1787,10 @@ soup_session_ensure_item_connection (Sou
+ 	if (!conn)
+ 		return FALSE;
+ 
++	/* Also for a preconnection taken over, whose handshake is still to come. */
++	if (item->smaller_hello)
++		soup_connection_repeat_with_smaller_hello (conn);
++
+ 	switch (soup_connection_get_state (conn)) {
+ 	case SOUP_CONNECTION_IN_USE:
+ 		item->state = SOUP_MESSAGE_READY;

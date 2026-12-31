@@ -26,7 +26,8 @@ engine-maintainer job; apps consume its resulting libraries.
 
 ## Private dependencies
 
-- `native/libsoup.json` pins libsoup 3.8.2 and the CONNECT hardening patch.
+- `native/libsoup.json` pins libsoup 3.8.2, the CONNECT hardening patch and the
+  [smaller first message](#unanswered-first-messages).
   `tools/soup_runtime.py` downloads, verifies and builds this dependency in a
   chosen workspace. It retains source, patch, license and build provenance.
 - `native/gstreamer.json` pins the GStreamer release that replaces the older one
@@ -91,7 +92,11 @@ the original negotiation. Check actual video pixels as well as playback counters
 
 ## Collect a runtime
 
-After building the pinned WebKit checkout and private dependencies:
+After building the pinned WebKit checkout and private dependencies, pass each
+directory with their libraries. For libsoup that is `native-network/lib` in the
+workspace of `tools/soup_runtime.py`. Its receipt one level up goes into the
+package, and `tools/runtime.py prepare` refuses a libsoup that is not the build
+pinned in `native/libsoup.json`:
 
 ```sh
 python3 tools/source_runtime.py --directory artifacts/native-runtime prepare \
@@ -117,6 +122,38 @@ measurement caching and GStreamer pad lifetime. They are native-maintainer check
 not Cargo application tests. Optional experimental engine candidates and local
 benchmark captures are not release inputs.
 
+## Unanswered first messages
+
+A TLS client hello with an ML-KEM key share does not fit in one packet, and some
+servers and networks reset, close or ignore a connection that starts that way.
+`libsoup-smaller-hello.patch` then opens a new connection once, without ML-KEM:
+
+- It covers asynchronous connections through a proxy tunnel, which is how the
+  WebKit integration loads every HTTPS and WSS page. Synchronous and direct
+  connections are not repeated.
+- It acts only when the kernel's byte counts show that the hello was larger than
+  a packet and nothing came back. Silence counts after 5 seconds. One received
+  byte is tolerated, because the kernel counts a close as one. A server that
+  answered, with an alert or a certificate that is refused, is never tried again.
+- The request is written after the handshake, so it is sent once.
+- Each address of a redirect starts with the normal hello again.
+- Only a host that answered the smaller hello is remembered, until the process
+  ends or the smaller hello fails there. A stopped or failed attempt leaves
+  nothing behind.
+- When three different hosts in a row answered only the smaller hello, all hosts
+  get it for 10 minutes. Ports of one host count once, and a normal handshake in
+  between starts the count again. A change of network ends neither the count nor
+  the 10 minutes, because libsoup does not follow network changes.
+
+GLib has no per-connection choice of key exchange, so
+`gnutls-omit-hybrid-groups.patch` adds `_gnutls_omit_hybrid_groups()`, which
+leaves hybrid groups out of sessions the calling thread creates. TLS versions,
+ciphers and certificate checks stay the same. With a GnuTLS without that
+function, or an application that does not offer ML-KEM, nothing is repeated.
+
+Someone who controls the network can force the smaller hello, which is what
+every connection used before ML-KEM.
+
 ## Updating GnuTLS
 
 The runtime does not receive the base's GnuTLS fixes while it ships its own
@@ -133,7 +170,10 @@ For a new release:
 1. Read its notes. Stay on the `libgnutls.so.30` ABI and on release versions.
 2. Download the archive and its signature, and verify the signature with the
    [maintainers' keyring](https://www.gnutls.org/gnutls-release-keyring.gpg).
-3. Change `version`, `url` and `sha256` in `native/gnutls.json`.
+3. Change `version`, `url` and `sha256` in `native/gnutls.json`. If the patch no
+   longer applies, an urgent fix can ship without it: set `patch_file` to `null`.
+   Only the repeated connections stop. The libsoup patch can stay, because it
+   does nothing without the function.
 4. Run `tools/gnutls_runtime.py`, then prepare, verify and publish a runtime.
    Applications need no rebuild.
 
@@ -144,5 +184,6 @@ that happens, or at any base update, check whether the base supports the group:
 flatpak run --command=gnutls-cli org.freedesktop.Sdk//26.08 --list | grep MLKEM
 ```
 
-If it does, remove `native/gnutls.json`, `tools/gnutls_runtime.py` and the
-`--gnutls` argument. Applications keep working unchanged.
+If it does, only the patch still needs this build. Without the patch, remove
+`native/gnutls.json`, `tools/gnutls_runtime.py` and the `--gnutls` argument.
+Applications keep working unchanged.
