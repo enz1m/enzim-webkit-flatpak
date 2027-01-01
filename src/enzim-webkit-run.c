@@ -173,9 +173,10 @@ static void check_renderer_launcher(pid_t application)
     if (!g_spawn_async(NULL, arguments, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
                       NULL, NULL, &pid, &error))
         fail(error ? error->message : "cannot start the renderer sandbox probe");
-    gint64 deadline = g_get_monotonic_time() + 5 * G_TIME_SPAN_SECOND;
+    /* The first nested Flatpak launch may rebuild the runtime linker cache. */
+    gint64 deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     int status = 0;
-    while (g_get_monotonic_time() < deadline && (!application || getppid() == application)) {
+    while (!application || getppid() == application) {
         pid_t result = waitpid(pid, &status, WNOHANG);
         if (result == pid) {
             g_spawn_close_pid(pid);
@@ -185,6 +186,8 @@ static void check_renderer_launcher(pid_t application)
         }
         if (result < 0 && errno != EINTR)
             fail("cannot observe the renderer sandbox probe");
+        if (g_get_monotonic_time() >= deadline)
+            break;
         g_usleep(10000);
     }
     kill(pid, SIGKILL);
