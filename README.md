@@ -129,3 +129,7 @@ production signing keys are not needed. See [validation.md](docs/validation.md).
 Design references: [Flatpak runtimes and dependencies](https://docs.flatpak.org/en/latest/dependencies.html),
 [matching SDKs](https://docs.flatpak.org/en/latest/building-introduction.html#software-development-kits-sdks),
 [repository hosting and signing](https://docs.flatpak.org/en/latest/hosting-a-repository.html).
+
+## Community
+
+Questions, ideas or something to show? Join the [enzimOS forum](https://forum.enzim.dev).
