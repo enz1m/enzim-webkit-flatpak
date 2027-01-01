@@ -260,7 +260,7 @@ def prepare(args):
     details = {'schema': 1, 'abi': 1, 'version': args.version, 'branch': BRANCH, 'architecture': 'x86_64',
                'base_runtime': 'org.freedesktop.Platform//' + BASE_VERSION, 'cpu': cpu,
                'native_source_commit': manifest['source']['source_commit'],
-               'pgo': '-fprofile-use=' in flags, 'lto': manifest.get('build_options', {}).get('LTO_MODE'),
+               'pgo': '-fprofile-use=' in flags or manifest.get('build_options', {}).get('USE_PGO_PROFILE') == 'ON', 'lto': manifest.get('build_options', {}).get('LTO_MODE'),
                'source_repository': args.source_repository, 'source_commit': args.source_commit,
                'private_dependencies': dependencies, 'gstreamer': gstreamer_runtime.PIN,
                'gnutls': gnutls_runtime.PIN, 'libsoup': libsoup, 'bases': bases,
